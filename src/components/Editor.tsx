@@ -18,6 +18,7 @@ import {
   ZoomIn,
   ZoomOut,
   Columns2,
+  History,
   LayoutGrid,
   CheckCircle2,
   Download,
@@ -32,7 +33,7 @@ import { renderPage, vpRect, type PDFPageProxy } from "../lib/pdfjs";
 import { statusLabel } from "./Review";
 import { usePref } from "../lib/prefs";
 
-type View = "new" | "overlay" | "side";
+type View = "old" | "new" | "overlay" | "side";
 type Tool = "select" | "pan";
 type Zoom = { fit: "page" | "width" | null; factor: number };
 
@@ -133,6 +134,7 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
   // Se la pagina non ha una corrispondente vecchia si vede solo la nuova, ma la preferenza resta
   const effView: View = om === null ? "new" : view;
   const side = effView === "side";
+  const oldOnly = effView === "old"; // solo consultazione: gli appunti sono già disegnati sulla pagina
   const effShowChanges = showChanges && plan.changes.length > 0;
   // larghezza che riempie lo spazio / larghezza che fa stare tutta la pagina in altezza
   const widthFit = Math.max(200, side ? stageW / 2 - 28 : Math.min(stageW - 32, 1100));
@@ -408,6 +410,7 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
   };
 
   const onPointerDown = (e: RPointerEvent) => {
+    if (oldOnly) return;
     if (e.button !== 0 && e.pointerType === "mouse") return;
     const [x, y] = localPoint(e);
     const hit = hitItem(x, y);
@@ -476,9 +479,21 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
   return (
     <div className="editor">
       <header className="ed-head">
-        <button className="btn back-btn" onClick={onClose} title="Torna all'elenco di tutte le pagine">
-          <LayoutGrid size={17} /> <span className="hide-sm">Pagine</span>
-        </button>
+        <span className={`badge b-${plan.status}`}>{statusLabel(plan)}</span>
+        {plan.oldIndex !== null && plan.oldIndex !== index && (
+          <span className="muted ed-was">corrisponde alla vecchia p. {plan.oldIndex + 1}</span>
+        )}
+        <div className="spacer" />
+        {plan.status !== "identical" && (
+          <button
+            className={`review-toggle ${plan.reviewed ? "on" : ""}`}
+            onClick={toggleReviewed}
+            title={plan.reviewed ? "Segna di nuovo come da controllare" : "Segna questa pagina come controllata"}
+          >
+            <span className="rt-box">{plan.reviewed && <Check size={13} strokeWidth={3} />}</span>
+            <span>Controllata</span>
+          </button>
+        )}
         <nav className="pager" aria-label="Pagine">
           <button disabled={prev === null} onClick={() => prev !== null && onNavigate(prev)} title="Pagina precedente">
             <ChevronLeft size={19} />
@@ -490,21 +505,13 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
             <ChevronRight size={19} />
           </button>
         </nav>
-        <span className={`badge b-${plan.status}`}>{statusLabel(plan)}</span>
-        <div className="spacer" />
-        <span className="saved-chip" title="Le modifiche si salvano da sole: puoi tornare all'elenco senza perdere niente">
-          <CheckCircle2 size={14} /> <span className="hide-sm">Salvato</span>
-        </span>
-        {plan.status !== "identical" && (
-          <button
-            className={`review-toggle ${plan.reviewed ? "on" : ""}`}
-            onClick={toggleReviewed}
-            title={plan.reviewed ? "Segna di nuovo come da controllare" : "Segna questa pagina come controllata"}
-          >
-            <span className="rt-box">{plan.reviewed && <Check size={13} strokeWidth={3} />}</span>
-            <span>Controllata</span>
-          </button>
-        )}
+        <button
+          className="btn back-btn"
+          onClick={onClose}
+          title="Torna all'elenco di tutte le pagine (le modifiche si salvano da sole)"
+        >
+          <LayoutGrid size={17} /> <span className="hide-sm">Pagine</span>
+        </button>
       </header>
       {allDone && (
         <div className="done-bar">
@@ -535,6 +542,14 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
 
       <div className="ed-toolbar">
         <div className="seg">
+          <button
+            className={effView === "old" ? "on" : ""}
+            disabled={plan.oldIndex === null}
+            onClick={() => setView("old")}
+            title="Solo la pagina vecchia, con i tuoi appunti"
+          >
+            <History size={16} /> <span>Vecchia</span>
+          </button>
           <button className={effView === "new" ? "on" : ""} onClick={() => setView("new")} title="Solo la pagina nuova">
             <Eye size={16} /> <span>Nuova</span>
           </button>
@@ -570,7 +585,7 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
         <button
           className={`tbtn ${effShowChanges ? "on" : ""}`}
           onClick={() => setShowChanges(!showChanges)}
-          disabled={!plan.changes.length}
+          disabled={!plan.changes.length || oldOnly}
           title="Evidenzia le zone cambiate"
         >
           <SquareDashed size={16} /> <span>Zone cambiate</span>
@@ -627,20 +642,35 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
             )}
             <div>
               {side && <div className="ed-caption">Versione nuova: sposta qui gli appunti</div>}
+              {oldOnly && (
+                <div className="ed-caption">
+                  Versione vecchia (p. {plan.oldIndex! + 1}) con i tuoi appunti: solo da guardare. Per spostarli passa a
+                  Nuova o Sovrapposta.
+                </div>
+              )}
               <div
                 className="ed-stage"
                 ref={stage}
-                style={{ width: cssW, height: cssH, touchAction: tool === "select" ? "none" : "pan-x pan-y pinch-zoom" }}
+                style={{ width: cssW, height: cssH, touchAction: tool === "select" && !oldOnly ? "none" : "pan-x pan-y pinch-zoom" }}
                 onPointerDown={onPointerDown}
                 onPointerMove={onPointerMove}
                 onPointerUp={onPointerUp}
                 onPointerCancel={onPointerUp}
               >
-                {bgUrl && <img className="ed-bg" src={bgUrl} alt="" draggable={false} />}
+                {oldOnly ? (
+                  oldAnnUrl ? (
+                    <img className="ed-bg" src={oldAnnUrl} alt="" draggable={false} />
+                  ) : (
+                    <div className="thumb-skeleton" style={{ position: "absolute", inset: 0 }} />
+                  )
+                ) : (
+                  bgUrl && <img className="ed-bg" src={bgUrl} alt="" draggable={false} />
+                )}
                 {effView === "overlay" && oldUrl && (
                   <img className="ed-overlay" src={oldUrl} alt="" draggable={false} style={{ opacity: overlayOpacity }} />
                 )}
                 {effShowChanges &&
+                  !oldOnly &&
                   vp &&
                   plan.changes.map((r, k) => {
                     const b = vpRect(vp, r);
@@ -652,7 +682,8 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
                       />
                     );
                   })}
-                {items.map((it) => {
+                {!oldOnly &&
+                  items.map((it) => {
                   const b = itemBoxes[it.id];
                   const s = sprites[it.id];
                   if (!b) return null;
