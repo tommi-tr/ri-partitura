@@ -476,49 +476,36 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
   return (
     <div className="editor">
       <header className="ed-head">
+        <button className="btn back-btn" onClick={onClose} title="Torna all'elenco di tutte le pagine">
+          <LayoutGrid size={17} /> <span className="hide-sm">Pagine</span>
+        </button>
+        <nav className="pager" aria-label="Pagine">
+          <button disabled={prev === null} onClick={() => prev !== null && onNavigate(prev)} title="Pagina precedente">
+            <ChevronLeft size={19} />
+          </button>
+          <span className="pager-label">
+            Pagina <b>{index + 1}</b> <span className="muted">di {plans.length}</span>
+          </span>
+          <button disabled={next === null} onClick={() => next !== null && onNavigate(next)} title="Pagina successiva">
+            <ChevronRight size={19} />
+          </button>
+        </nav>
         <span className={`badge b-${plan.status}`}>{statusLabel(plan)}</span>
-        <label className="source">
-          <span className="hide-md">Appunti presi da</span>
-          <select value={plan.oldIndex ?? ""} onChange={(e) => changeSource(e.target.value)}>
-            <option value="">nessuna pagina</option>
-            {project.oldMeta.map((m) => (
-              <option key={m.index} value={m.index}>
-                vecchia p. {m.index + 1}
-                {m.index === plan.autoOldIndex ? " (automatico)" : ""}
-                {project.items[m.index].length ? ` · ${project.items[m.index].length} appunti` : ""}
-              </option>
-            ))}
-          </select>
-        </label>
         <div className="spacer" />
+        <span className="saved-chip" title="Le modifiche si salvano da sole: puoi tornare all'elenco senza perdere niente">
+          <CheckCircle2 size={14} /> <span className="hide-sm">Salvato</span>
+        </span>
         {plan.status !== "identical" && (
           <button
             className={`review-toggle ${plan.reviewed ? "on" : ""}`}
             onClick={toggleReviewed}
             title={plan.reviewed ? "Segna di nuovo come da controllare" : "Segna questa pagina come controllata"}
           >
-            <span className="rt-box">{plan.reviewed && <Check size={14} strokeWidth={3} />}</span>
-            <span className="hide-sm">Controllata</span>
+            <span className="rt-box">{plan.reviewed && <Check size={13} strokeWidth={3} />}</span>
+            <span>Controllata</span>
           </button>
         )}
-        <nav className="pager" aria-label="Pagine">
-          <button disabled={prev === null} onClick={() => prev !== null && onNavigate(prev)} title="Pagina precedente">
-            <ChevronLeft size={20} />
-          </button>
-          <span className="pager-label">
-            Pagina <b>{index + 1}</b> <span className="muted">di {plans.length}</span>
-          </span>
-          <button disabled={next === null} onClick={() => next !== null && onNavigate(next)} title="Pagina successiva">
-            <ChevronRight size={20} />
-          </button>
-        </nav>
-        <button className="btn back-btn" onClick={onClose} title="Torna all'elenco delle pagine: le modifiche restano salvate">
-          <LayoutGrid size={18} /> <span className="hide-sm">Tutte le pagine</span>
-        </button>
       </header>
-      <div className="saved-note">
-        <CheckCircle2 size={13} /> Le modifiche si salvano da sole: puoi tornare all'elenco senza perdere niente.
-      </div>
       {allDone && (
         <div className="done-bar">
           <CheckCircle2 size={20} />
@@ -695,6 +682,22 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
         </div>
 
         <aside className="ed-side">
+          <div className="ed-panel">
+            <label className="source-field">
+              <span>Appunti presi dalla pagina vecchia</span>
+              <select value={plan.oldIndex ?? ""} onChange={(e) => changeSource(e.target.value)}>
+                <option value="">nessuna pagina</option>
+                {project.oldMeta.map((m) => (
+                  <option key={m.index} value={m.index}>
+                    vecchia p. {m.index + 1}
+                    {m.index === plan.autoOldIndex ? " (automatico)" : ""}
+                    {project.items[m.index].length ? ` · ${project.items[m.index].length} appunti` : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
           <div className="ed-panel">
             <h4>Appunti su questa pagina</h4>
             {plan.oldIndex === null ? (

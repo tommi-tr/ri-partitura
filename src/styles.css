@@ -1435,21 +1435,6 @@ main {
 .back-btn {
   flex: none;
 }
-.ed-head:has(+ .saved-note) {
-  border-bottom: none;
-}
-.saved-note {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  justify-content: flex-end;
-  font-size: 0.78rem;
-  color: var(--ok);
-  background: var(--card);
-  padding: 0 16px 6px;
-  margin-top: -4px;
-  border-bottom: 1px solid var(--line);
-}
 .done-bar,
 .hint-bar {
   display: flex;
@@ -1479,4 +1464,73 @@ main {
 }
 .ov-progress .btn {
   margin-left: 6px;
+}
+
+/* ---------- editor: barre in alto compatte ---------- */
+.ed-head {
+  gap: 8px;
+  padding: 6px max(12px, env(safe-area-inset-left));
+  min-height: 0;
+}
+.ed-head .btn,
+.review-toggle {
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+.back-btn {
+  border-color: transparent;
+  background: #efeef6;
+}
+.pager button {
+  width: 32px;
+  height: 30px;
+}
+.badge {
+  flex: none;
+  white-space: nowrap;
+}
+.saved-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.8rem;
+  color: var(--ok);
+  font-weight: 600;
+  padding: 0 6px;
+  cursor: help;
+  flex: none;
+}
+.ed-toolbar {
+  padding: 5px 12px;
+  gap: 6px;
+}
+.ed-toolbar .seg button,
+.ed-toolbar .tbtn {
+  padding: 5px 9px;
+}
+.ed-toolbar .seg {
+  padding: 2px;
+}
+.ed-scroller {
+  padding-top: 14px;
+}
+.source-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.source-field select {
+  font: inherit;
+  color: var(--ink);
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: white;
+  width: 100%;
+}
+.done-bar,
+.hint-bar {
+  padding: 7px 14px;
 }
