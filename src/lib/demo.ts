@@ -54,10 +54,21 @@ function drawSystem(page: PDFPage, font: PDFFont, y: number, spec: SysSpec, chan
   }
 }
 
-function drawPage(page: PDFPage, font: PDFFont, bold: PDFFont, title: string, systems: SysSpec[], changedSys = -1) {
+function drawPage(
+  page: PDFPage,
+  font: PDFFont,
+  bold: PDFFont,
+  title: string,
+  systems: SysSpec[],
+  pageNo: number,
+  changedSys = -1,
+) {
   page.drawText(title, { x: 50, y: 790, size: 15, font: bold });
   page.drawText("Partitura di esempio", { x: W - 170, y: 792, size: 9, font });
   systems.forEach((s, k) => drawSystem(page, font, TOP - k * SYS_GAP, s, k === changedSys));
+  // numero di pagina in basso, al centro
+  const label = String(pageNo);
+  page.drawText(label, { x: W / 2 - font.widthOfTextAtSize(label, 10) / 2, y: 36, size: 10, font });
 }
 
 /** Annotazione a mano libera (come quelle della penna su iPad). */
@@ -124,7 +135,7 @@ export async function makeDemo(): Promise<{ old: Uint8Array; neu: Uint8Array }> 
   const BLUE: [number, number, number] = [0.1, 0.3, 0.85];
   for (let p = 0; p < 4; p++) {
     const page = old.addPage([W, H]);
-    drawPage(page, font, bold, `Atto I – Scena ${p + 1}`, specs(p));
+    drawPage(page, font, bold, `Atto I – Scena ${p + 1}`, specs(p), p + 1);
   }
   const op = old.getPages();
   // pagina 1
@@ -147,16 +158,16 @@ export async function makeDemo(): Promise<{ old: Uint8Array; neu: Uint8Array }> 
   font = await neu.embedFont(StandardFonts.Helvetica);
   bold = await neu.embedFont(StandardFonts.HelveticaBold);
   // p1 identica
-  drawPage(neu.addPage([W, H]), font, bold, "Atto I – Scena 1", specs(0));
+  drawPage(neu.addPage([W, H]), font, bold, "Atto I – Scena 1", specs(0), 1);
   // p2 con una nota cambiata nel terzo sistema
-  drawPage(neu.addPage([W, H]), font, bold, "Atto I – Scena 2", specs(1), 2);
+  drawPage(neu.addPage([W, H]), font, bold, "Atto I – Scena 2", specs(1), 2, 2);
   // pagina nuova inserita
-  drawPage(neu.addPage([W, H]), font, bold, "Atto I – Scena 2bis (nuova)", specs(9));
+  drawPage(neu.addPage([W, H]), font, bold, "Atto I – Scena 2bis (nuova)", specs(9), 3);
   // p3 con un sistema nuovo in alto: tutto scende di un sistema
   const s3 = specs(2);
-  drawPage(neu.addPage([W, H]), font, bold, "Atto I – Scena 3", [{ seed: 999, bar: 41 }, ...s3.slice(0, 4)]);
+  drawPage(neu.addPage([W, H]), font, bold, "Atto I – Scena 3", [{ seed: 999, bar: 41 }, ...s3.slice(0, 4)], 4);
   // p4 identica
-  drawPage(neu.addPage([W, H]), font, bold, "Atto I – Scena 4", specs(3));
+  drawPage(neu.addPage([W, H]), font, bold, "Atto I – Scena 4", specs(3), 5);
   const neuBytes = await neu.save();
   return { old: oldBytes, neu: neuBytes };
 }

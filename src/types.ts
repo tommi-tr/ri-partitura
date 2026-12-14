@@ -57,6 +57,8 @@ export interface PageMeta {
   height: number;
   text: string;
   tokens: string[];
+  /** Zone dei numeri di pagina (unità PDF): ignorate nei confronti */
+  margins: Rect[];
   /** Miniatura in scala di grigi per il confronto */
   gray: Uint8ClampedArray;
   grayW: number;

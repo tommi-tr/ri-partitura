@@ -479,6 +479,13 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
   return (
     <div className="editor">
       <header className="ed-head">
+        <button
+          className="btn back-btn"
+          onClick={onClose}
+          title="Torna all'elenco di tutte le pagine (le modifiche si salvano da sole)"
+        >
+          <LayoutGrid size={17} /> <span className="hide-sm">Pagine</span>
+        </button>
         <span className={`badge b-${plan.status}`}>{statusLabel(plan)}</span>
         {plan.oldIndex !== null && plan.oldIndex !== index && (
           <span className="muted ed-was">corrisponde alla vecchia p. {plan.oldIndex + 1}</span>
@@ -505,13 +512,6 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
             <ChevronRight size={19} />
           </button>
         </nav>
-        <button
-          className="btn back-btn"
-          onClick={onClose}
-          title="Torna all'elenco di tutte le pagine (le modifiche si salvano da sole)"
-        >
-          <LayoutGrid size={17} /> <span className="hide-sm">Pagine</span>
-        </button>
       </header>
       {allDone && (
         <div className="done-bar">

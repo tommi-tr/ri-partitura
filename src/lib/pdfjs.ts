@@ -79,16 +79,32 @@ export function toGray(canvas: HTMLCanvasElement): Uint8ClampedArray {
   return out;
 }
 
-export async function pageText(page: PDFPageProxy): Promise<string[]> {
+/**
+ * Testo della pagina. I numeri di pagina (numeri soli nella fascia alta o bassa della pagina) non vengono
+ * contati come testo: restituiamo invece la loro posizione, così il confronto può ignorarli.
+ */
+export async function pageText(page: PDFPageProxy): Promise<{ tokens: string[]; margins: [number, number, number, number][] }> {
   const tc = await page.getTextContent();
+  const [, y1, , y2] = page.view;
+  const h = Math.abs(y2 - y1);
+  const lo = Math.min(y1, y2);
   const tokens: string[] = [];
+  const margins: [number, number, number, number][] = [];
   for (const item of tc.items) {
-    if ("str" in item) {
-      const s = item.str.trim();
-      if (s) tokens.push(s);
+    if (!("str" in item)) continue;
+    const s = item.str.trim();
+    if (!s) continue;
+    const t = item.transform as number[];
+    const inBand = t[5] < lo + 0.09 * h || t[5] > lo + 0.91 * h;
+    if (inBand && /^[-–—.\s]*\d{1,4}[-–—.\s]*$/.test(s)) {
+      const w = item.width || 10;
+      const hh = item.height || 10;
+      margins.push([t[4] - 3, t[5] - 3, t[4] + w + 3, t[5] + hh + 3]);
+      continue;
     }
+    tokens.push(s);
   }
-  return tokens;
+  return { tokens, margins };
 }
 
 type Viewport = ReturnType<PDFPageProxy["getViewport"]>;

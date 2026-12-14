@@ -45,7 +45,7 @@ const yieldUI = () => new Promise((r) => setTimeout(r, 0));
 async function readMeta(doc: PDFDocumentProxy, index: number): Promise<PageMeta> {
   const page = await doc.getPage(index + 1);
   const canvas = await renderToWidth(page, THUMB_W, false);
-  const tokens = await pageText(page);
+  const { tokens, margins } = await pageText(page);
   const view = normRect(page.view);
   const vp = page.getViewport({ scale: 1 });
   const meta: PageMeta = {
@@ -56,6 +56,7 @@ async function readMeta(doc: PDFDocumentProxy, index: number): Promise<PageMeta>
     height: vp.height,
     text: tokens.join(" "),
     tokens,
+    margins: margins as Rect[],
     gray: toGray(canvas),
     grayW: canvas.width,
     grayH: canvas.height,
@@ -141,7 +142,19 @@ function docKey(doc: object) {
   return docIds.get(doc)!;
 }
 
-export async function midGray(doc: PDFDocumentProxy, index: number): Promise<GrayImage> {
+/** Imbianca le zone indicate (unità PDF): serve a ignorare i numeri di pagina nei confronti. */
+function maskMargins(c: HTMLCanvasElement, page: Awaited<ReturnType<PDFDocumentProxy["getPage"]>>, margins: Rect[]) {
+  if (!margins.length) return;
+  const vp = page.getViewport({ scale: c.width / page.getViewport({ scale: 1 }).width });
+  const ctx = c.getContext("2d")!;
+  ctx.fillStyle = "#fff";
+  for (const m of margins) {
+    const r = vpRect(vp, m);
+    ctx.fillRect(r[0], r[1], r[2] - r[0], r[3] - r[1]);
+  }
+}
+
+export async function midGray(doc: PDFDocumentProxy, index: number, margins: Rect[] = []): Promise<GrayImage> {
   const key = `${docKey(doc)}:${index}`;
   const hit = midCache.get(key);
   if (hit) {
@@ -151,6 +164,7 @@ export async function midGray(doc: PDFDocumentProxy, index: number): Promise<Gra
   }
   const page = await doc.getPage(index + 1);
   const c = await renderToWidth(page, MID_W, false);
+  maskMargins(c, page, margins);
   const img = { data: toGray(c), w: c.width, h: c.height };
   midCache.set(key, img);
   while (midCache.size > 12) midCache.delete(midCache.keys().next().value!);
@@ -180,7 +194,10 @@ export async function autoAlign(
   if (!items.length) return { offsets, uncertain };
   const om = p.oldMeta[oldIndex],
     nm = p.newMeta[newIndex];
-  const [oImg, nImg] = await Promise.all([midGray(refDoc(p, oldIndex), oldIndex), midGray(p.newDoc, newIndex)]);
+  const [oImg, nImg] = await Promise.all([
+    midGray(refDoc(p, oldIndex), oldIndex, p.oldMeta[oldIndex].margins),
+    midGray(p.newDoc, newIndex, p.newMeta[newIndex].margins),
+  ]);
   const oPage = await refDoc(p, oldIndex).getPage(oldIndex + 1);
   const nPage = await p.newDoc.getPage(newIndex + 1);
   const oVp = oPage.getViewport({ scale: MID_W / oPage.getViewport({ scale: 1 }).width });
@@ -211,7 +228,10 @@ export async function autoAlign(
 }
 
 export async function computeChanges(p: Project, oldIndex: number, newIndex: number) {
-  const [oImg, nImg] = await Promise.all([midGray(refDoc(p, oldIndex), oldIndex), midGray(p.newDoc, newIndex)]);
+  const [oImg, nImg] = await Promise.all([
+    midGray(refDoc(p, oldIndex), oldIndex, p.oldMeta[oldIndex].margins),
+    midGray(p.newDoc, newIndex, p.newMeta[newIndex].margins),
+  ]);
   const { boxes, fraction } = changeBoxes(oImg, nImg);
   const nPage = await p.newDoc.getPage(newIndex + 1);
   const nVp = nPage.getViewport({ scale: MID_W / nPage.getViewport({ scale: 1 }).width });
@@ -227,9 +247,10 @@ export async function computeChanges(p: Project, oldIndex: number, newIndex: num
 
 // ---------- confronto preciso tra due pagine ----------
 
-async function midRGB(doc: PDFDocumentProxy, index: number): Promise<ImageData> {
+async function midRGB(doc: PDFDocumentProxy, index: number, margins: Rect[]): Promise<ImageData> {
   const page = await doc.getPage(index + 1);
   const c = await renderToWidth(page, MID_W, false);
+  maskMargins(c, page, margins);
   return c.getContext("2d", { willReadFrequently: true })!.getImageData(0, 0, c.width, c.height);
 }
 
@@ -238,8 +259,15 @@ async function midRGB(doc: PDFDocumentProxy, index: number): Promise<ImageData> 
  * - musicCells: zone in cui cambia qualcosa di nero/grigio (musica, testo)
  * - colorPixels: pixel in più colorati sulla pagina vecchia (probabili appunti "stampati")
  */
-async function preciseCompare(oldDoc: PDFDocumentProxy, oi: number, newDoc: PDFDocumentProxy, nj: number) {
-  const [a, b] = await Promise.all([midRGB(oldDoc, oi), midRGB(newDoc, nj)]);
+async function preciseCompare(
+  oldDoc: PDFDocumentProxy,
+  oi: number,
+  oldMargins: Rect[],
+  newDoc: PDFDocumentProxy,
+  nj: number,
+  newMargins: Rect[],
+) {
+  const [a, b] = await Promise.all([midRGB(oldDoc, oi, oldMargins), midRGB(newDoc, nj, newMargins)]);
   if (a.width !== b.width || Math.abs(a.height - b.height) > 2) return { musicCells: Infinity, colorPixels: 0 };
   const w = a.width,
     h = Math.min(a.height, b.height);
@@ -280,7 +308,7 @@ async function classifyPair(
   if (!sameTokens(om.tokens, nm.tokens)) return { status: "modified", useOldPage: false };
   const df = diffFraction({ data: om.gray, w: om.grayW, h: om.grayH }, { data: nm.gray, w: nm.grayW, h: nm.grayH });
   if (df > 0.05) return { status: "modified", useOldPage: false };
-  const cmp = await preciseCompare(refDoc(p, oi), oi, p.newDoc, nj);
+  const cmp = await preciseCompare(refDoc(p, oi), oi, om.margins, p.newDoc, nj, nm.margins);
   if (cmp.musicCells > 0) return { status: "modified", useOldPage: false };
   // Pagina uguale. Se senza la versione pulita restano segni colorati, sono appunti "stampati":
   // teniamo la pagina vecchia così com'è.
