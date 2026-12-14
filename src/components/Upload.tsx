@@ -105,9 +105,7 @@ export function Upload({ oldFile, newFile, cleanFile, onChange, onStart, onDemo,
     <div className="upload">
       <section className="hero">
         <h1>
-          I tuoi appunti,
-          <br />
-          <span className="grad">sulla nuova versione della partitura.</span>
+          I tuoi appunti, <span className="grad">sulla nuova partitura.</span>
         </h1>
         <p className="lead">
           Carica la partitura vecchia con i tuoi appunti e quella nuova dell'autore. RiPartitura trova le pagine

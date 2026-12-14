@@ -19,6 +19,8 @@ import {
   ZoomIn,
   ZoomOut,
   Columns2,
+  Maximize,
+  MoveHorizontal,
 } from "lucide-react";
 import type { Offset, PagePlan, Rect } from "../types";
 import { autoAlign, planForPair, refDoc, type Project } from "../lib/analyze";
@@ -26,9 +28,11 @@ import { getSprites, type Sprite } from "../lib/sprites";
 import { mapRect } from "../lib/geometry";
 import { renderPage, vpRect, type PDFPageProxy } from "../lib/pdfjs";
 import { statusLabel } from "./Review";
+import { usePref } from "../lib/prefs";
 
 type View = "new" | "overlay" | "side";
 type Tool = "select" | "pan";
+type Zoom = { fit: "page" | "width" | null; factor: number };
 
 interface Props {
   project: Project;
@@ -76,12 +80,14 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
   const om = plan.oldIndex !== null ? project.oldMeta[plan.oldIndex] : null;
   const items = useMemo(() => (plan.oldIndex !== null ? project.items[plan.oldIndex] : []), [project, plan.oldIndex]);
 
-  const [view, setView] = useState<View>(plan.status === "modified" ? "overlay" : "new");
-  const [tool, setTool] = useState<Tool>("select");
-  const [showChanges, setShowChanges] = useState(!plan.rewritten);
-  const [overlayOpacity, setOverlayOpacity] = useState(0.55);
-  const [zoom, setZoom] = useState(1);
+  // Impostazioni di visualizzazione: restano uguali passando da una pagina all'altra
+  const [view, setView] = usePref<View>("view", "overlay");
+  const [tool, setTool] = usePref<Tool>("tool", "select");
+  const [showChanges, setShowChanges] = usePref("showChanges", true);
+  const [overlayOpacity, setOverlayOpacity] = usePref("overlayOpacity", 0.55);
+  const [zoom, setZoom] = usePref<Zoom>("zoom", { fit: "width", factor: 1 });
   const [stageW, setStageW] = useState(800);
+  const [stageH, setStageH] = useState(800);
   const [bgUrl, setBgUrl] = useState<string>();
   const [oldUrl, setOldUrl] = useState<string>();
   const [oldAnnUrl, setOldAnnUrl] = useState<string>();
@@ -104,8 +110,6 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
   useEffect(() => {
     setSelected(new Set());
     setHistory({ stack: [{ offsets: plan.offsets, excluded: plan.excluded }], pos: 0 });
-    setView(plan.status === "modified" ? "overlay" : "new");
-    setShowChanges(!plan.rewritten);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [index, plan.oldIndex]);
 
@@ -113,15 +117,30 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
   useEffect(() => {
     const el = scroller.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => setStageW(el.clientWidth));
+    const measure = () => {
+      setStageW(el.clientWidth);
+      setStageH(el.clientHeight);
+    };
+    const ro = new ResizeObserver(measure);
     ro.observe(el);
-    setStageW(el.clientWidth);
+    measure();
     return () => ro.disconnect();
   }, []);
 
-  const side = view === "side" && om !== null;
-  const fitW = Math.max(200, (side ? stageW / 2 - 28 : Math.min(stageW - 32, 1100)) * 1);
-  const cssW = fitW * zoom;
+  // Se la pagina non ha una corrispondente vecchia si vede solo la nuova, ma la preferenza resta
+  const effView: View = om === null ? "new" : view;
+  const side = effView === "side";
+  const effShowChanges = showChanges && plan.changes.length > 0;
+  // larghezza che riempie lo spazio / larghezza che fa stare tutta la pagina in altezza
+  const widthFit = Math.max(200, side ? stageW / 2 - 28 : Math.min(stageW - 32, 1100));
+  const pageFit = Math.max(
+    160,
+    Math.min(widthFit, ((stageH - 40 - (side ? 26 : 0)) / nm.height) * nm.width),
+  );
+  const cssW = zoom.fit === "page" ? pageFit : zoom.fit === "width" ? widthFit : widthFit * zoom.factor;
+  const zoomBy = (k: number) =>
+    setZoom({ fit: null, factor: Math.min(4, Math.max(0.25, (cssW / widthFit) * k)) });
+  const zoomPct = Math.round((cssW / (nm.width * (96 / 72))) * 100);
   const scale = cssW / nm.width; // px CSS per unità PDF
   const cssH = nm.height * scale;
 
@@ -146,12 +165,12 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
 
   // pagina vecchia (in trasparenza / affiancata)
   useEffect(() => {
-    if (plan.oldIndex === null || view === "new") return;
+    if (plan.oldIndex === null || effView === "new") return;
     let alive = true;
     (async () => {
       const oi = plan.oldIndex!;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      if (view === "overlay") {
+      if (effView === "overlay") {
         const doc = refDoc(project, oi);
         const page = await doc.getPage(oi + 1);
         const s = Math.min((cssW / project.oldMeta[oi].width) * dpr, MAX_RENDER_W / project.oldMeta[oi].width);
@@ -170,7 +189,7 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project, plan.oldIndex, view, Math.round(cssW / 20)]);
+  }, [project, plan.oldIndex, effView, Math.round(cssW / 20)]);
 
   // immagini degli appunti
   useEffect(() => {
@@ -312,14 +331,7 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
     }
   };
 
-  const markReviewedAndNext = () => {
-    onChangePlan({ ...plan, reviewed: true });
-    const next =
-      plans.find((p) => p.newIndex > index && p.status !== "identical" && !p.reviewed) ??
-      plans.find((p) => p.newIndex !== index && p.status !== "identical" && !p.reviewed);
-    if (next) onNavigate(next.newIndex);
-    else onClose();
-  };
+  const toggleReviewed = () => onChangePlan({ ...plan, reviewed: !plan.reviewed });
 
   // ---------- tastiera ----------
   useEffect(() => {
@@ -457,11 +469,7 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
         <button className="icon-btn" onClick={onClose} title="Chiudi (Esc)">
           <X size={20} />
         </button>
-        <div className="ed-title">
-          <span className={`badge b-${plan.status}`}>{statusLabel(plan)}</span>
-          <strong style={{ whiteSpace: "nowrap" }}>Pagina {index + 1}</strong>
-          <span className="muted hide-md">di {plans.length}</span>
-        </div>
+        <span className={`badge b-${plan.status}`}>{statusLabel(plan)}</span>
         <label className="source">
           <span className="hide-md">Appunti presi da</span>
           <select value={plan.oldIndex ?? ""} onChange={(e) => changeSource(e.target.value)}>
@@ -476,24 +484,36 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
           </select>
         </label>
         <div className="spacer" />
-        <button className="icon-btn" disabled={prev === null} onClick={() => prev !== null && onNavigate(prev)} title="Pagina precedente">
-          <ChevronLeft size={20} />
-        </button>
-        <button className="icon-btn" disabled={next === null} onClick={() => next !== null && onNavigate(next)} title="Pagina successiva">
-          <ChevronRight size={20} />
-        </button>
-        <button className="btn primary" onClick={markReviewedAndNext}>
-          <Check size={18} /> <span className="hide-sm">{plan.reviewed ? "Avanti" : "Fatto, avanti"}</span>
-        </button>
+        {plan.status !== "identical" && (
+          <button
+            className={`review-toggle ${plan.reviewed ? "on" : ""}`}
+            onClick={toggleReviewed}
+            title={plan.reviewed ? "Segna di nuovo come da controllare" : "Segna questa pagina come controllata"}
+          >
+            <span className="rt-box">{plan.reviewed && <Check size={14} strokeWidth={3} />}</span>
+            <span className="hide-sm">Controllata</span>
+          </button>
+        )}
+        <nav className="pager" aria-label="Pagine">
+          <button disabled={prev === null} onClick={() => prev !== null && onNavigate(prev)} title="Pagina precedente">
+            <ChevronLeft size={20} />
+          </button>
+          <span className="pager-label">
+            Pagina <b>{index + 1}</b> <span className="muted">di {plans.length}</span>
+          </span>
+          <button disabled={next === null} onClick={() => next !== null && onNavigate(next)} title="Pagina successiva">
+            <ChevronRight size={20} />
+          </button>
+        </nav>
       </header>
 
       <div className="ed-toolbar">
         <div className="seg">
-          <button className={view === "new" ? "on" : ""} onClick={() => setView("new")} title="Solo la pagina nuova">
+          <button className={effView === "new" ? "on" : ""} onClick={() => setView("new")} title="Solo la pagina nuova">
             <Eye size={16} /> <span>Nuova</span>
           </button>
           <button
-            className={view === "overlay" ? "on" : ""}
+            className={effView === "overlay" ? "on" : ""}
             disabled={plan.oldIndex === null}
             onClick={() => setView("overlay")}
             title="La pagina vecchia in rosso, in trasparenza"
@@ -501,7 +521,7 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
             <Layers size={16} /> <span>Sovrapposta</span>
           </button>
           <button
-            className={view === "side" ? "on" : ""}
+            className={effView === "side" ? "on" : ""}
             disabled={plan.oldIndex === null}
             onClick={() => setView("side")}
             title="Vecchia con appunti e nuova affiancate"
@@ -509,7 +529,7 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
             <Columns2 size={16} /> <span>Affiancate</span>
           </button>
         </div>
-        {view === "overlay" && (
+        {effView === "overlay" && (
           <input
             className="opacity"
             type="range"
@@ -522,7 +542,7 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
           />
         )}
         <button
-          className={`tbtn ${showChanges ? "on" : ""}`}
+          className={`tbtn ${effShowChanges ? "on" : ""}`}
           onClick={() => setShowChanges(!showChanges)}
           disabled={!plan.changes.length}
           title="Evidenzia le zone cambiate"
@@ -538,13 +558,27 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
             <Hand size={16} />
           </button>
         </div>
-        <button className="tbtn" onClick={() => setZoom((z) => Math.max(0.5, z / 1.25))} title="Riduci">
+        <div className="seg">
+          <button
+            className={zoom.fit === "page" ? "on" : ""}
+            onClick={() => setZoom({ fit: "page", factor: 1 })}
+            title="Adatta pagina: tutta la pagina sullo schermo"
+          >
+            <Maximize size={16} /> <span>Pagina</span>
+          </button>
+          <button
+            className={zoom.fit === "width" ? "on" : ""}
+            onClick={() => setZoom({ fit: "width", factor: 1 })}
+            title="Adatta larghezza"
+          >
+            <MoveHorizontal size={16} /> <span>Larghezza</span>
+          </button>
+        </div>
+        <button className="tbtn" onClick={() => zoomBy(1 / 1.25)} title="Riduci">
           <ZoomOut size={16} />
         </button>
-        <button className="tbtn zoom-label" onClick={() => setZoom(1)} title="Adatta">
-          {Math.round(zoom * 100)}%
-        </button>
-        <button className="tbtn" onClick={() => setZoom((z) => Math.min(4, z * 1.25))} title="Ingrandisci">
+        <span className="zoom-label">{zoomPct}%</span>
+        <button className="tbtn" onClick={() => zoomBy(1.25)} title="Ingrandisci">
           <ZoomIn size={16} />
         </button>
         <div className="sep" />
@@ -577,10 +611,10 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
                 onPointerCancel={onPointerUp}
               >
                 {bgUrl && <img className="ed-bg" src={bgUrl} alt="" draggable={false} />}
-                {view === "overlay" && oldUrl && (
+                {effView === "overlay" && oldUrl && (
                   <img className="ed-overlay" src={oldUrl} alt="" draggable={false} style={{ opacity: overlayOpacity }} />
                 )}
-                {showChanges &&
+                {effShowChanges &&
                   vp &&
                   plan.changes.map((r, k) => {
                     const b = vpRect(vp, r);
@@ -647,11 +681,25 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
                   <button className="btn small" onClick={() => setSelected(new Set(items.map((i) => i.id)))}>
                     Seleziona tutti
                   </button>
-                  <button className="btn small" onClick={runAutoAlign} disabled={!!busy}>
-                    <Wand2 size={15} /> Allinea {nSel ? "selezionati" : "tutti"} automaticamente
+                  <button className="btn small action" onClick={runAutoAlign} disabled={!!busy}>
+                    <Wand2 size={15} />
+                    <span>
+                      <b>Segui la musica</b>
+                      <small>
+                        Cerca dove si è spostata la musica nella nuova pagina e ci porta{" "}
+                        {nSel ? "gli appunti selezionati" : "tutti gli appunti"}.
+                      </small>
+                    </span>
                   </button>
-                  <button className="btn small" onClick={resetPositions}>
-                    <RotateCcw size={15} /> Rimetti {nSel ? "selezionati" : "tutti"} in posizione originale
+                  <button className="btn small action" onClick={resetPositions}>
+                    <RotateCcw size={15} />
+                    <span>
+                      <b>Come nella pagina vecchia</b>
+                      <small>
+                        Rimette {nSel ? "gli appunti selezionati" : "tutti gli appunti"} esattamente nel punto in cui
+                        erano sulla pagina vecchia, annullando gli spostamenti.
+                      </small>
+                    </span>
                   </button>
                   <button className="btn small" onClick={toggleExclude} disabled={!nSel}>
                     <Ban size={15} /> {selExcluded ? "Trasferisci di nuovo" : "Non trasferire"}{" "}

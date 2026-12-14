@@ -5,7 +5,6 @@ import {
   CheckCircle2,
   CircleDashed,
   Copy,
-  FilePlus2,
   Info,
   PenLine,
   Trash2,
@@ -46,7 +45,7 @@ export function Review({ project, plans, onOpen, onAddClean }: Props) {
     }
     return s;
   }, [plans, project]);
-  const [filter, setFilter] = useState<Filter>(stats.todo ? "todo" : "all");
+  const [filter, setFilter] = useState<Filter>("all");
 
   const shown = plans.filter((p) => {
     if (filter === "all") return true;
@@ -56,53 +55,65 @@ export function Review({ project, plans, onOpen, onAddClean }: Props) {
   const removedWithNotes = project.removed.filter((i) => project.items[i].length);
   const firstTodo = plans.find(needsReview);
   const reviewable = plans.filter((p) => p.status !== "identical");
-  const doneFrac = reviewable.length ? reviewable.filter((p) => p.reviewed).length / reviewable.length : 1;
-  const totalOldNotes = project.items.reduce((s, l) => s + l.length, 0);
+  const reviewedCount = reviewable.filter((p) => p.reviewed).length;
+
+  const chips: [Filter, string, number][] = [
+    ["all", "Tutte", plans.length],
+    ["todo", "Da controllare", stats.todo],
+    ["modified", "Modificate", stats.modified],
+    ["new", "Nuove", stats.new],
+    ["identical", "Identiche", stats.identical],
+  ];
 
   return (
     <div className="review">
-      <section className="summary card">
-        <div className="summary-main">
-          <h2>
-            {stats.todo
-              ? `${stats.todo} ${stats.todo === 1 ? "pagina da controllare" : "pagine da controllare"}`
-              : "Tutto controllato!"}
-          </h2>
-          <p className="muted">
-            {project.oldDoc.numPages} pagine nella versione vecchia, {project.newDoc.numPages} nella nuova.{" "}
-            {totalOldNotes} appunti trovati, {stats.notes} verranno trasferiti.
-          </p>
-          <div className="progress">
-            <div className="progress-bar" style={{ width: `${Math.round(doneFrac * 100)}%` }} />
+      <section className="overview card">
+        <div className="ov-row">
+          <div className="ov-text">
+            <strong>{plans.length} pagine</strong> nella nuova versione · <strong>{stats.notes} appunti</strong> da
+            trasferire
+            {project.removed.length > 0 && (
+              <span className="muted">
+                {" "}
+                · {project.removed.length} {project.removed.length === 1 ? "pagina eliminata" : "pagine eliminate"}
+              </span>
+            )}
           </div>
           {firstTodo && (
             <button className="btn primary" onClick={() => onOpen(firstTodo.newIndex)}>
-              <PenLine size={18} /> Inizia il controllo <ArrowRight size={16} />
+              <PenLine size={18} /> Controlla le pagine cambiate <ArrowRight size={16} />
             </button>
           )}
         </div>
-        <div className="stat-grid">
-          <div className="stat ok">
-            <CheckCircle2 size={20} />
-            <b>{stats.identical}</b>
-            <span>identiche</span>
-          </div>
-          <div className="stat warn">
-            <PenLine size={20} />
-            <b>{stats.modified}</b>
-            <span>modificate</span>
-          </div>
-          <div className="stat info">
-            <FilePlus2 size={20} />
-            <b>{stats.new}</b>
-            <span>nuove</span>
-          </div>
-          <div className="stat gone">
-            <Trash2 size={20} />
-            <b>{project.removed.length}</b>
-            <span>eliminate</span>
-          </div>
+        <div className="filters">
+          {chips.map(([k, label, n]) => (
+            <button key={k} className={`chip f-${k} ${filter === k ? "active" : ""}`} onClick={() => setFilter(k)}>
+              {k !== "all" && <span className="dot" />}
+              {label} <b>{n}</b>
+            </button>
+          ))}
         </div>
+        {reviewable.length > 0 && (
+          <div className="ov-progress">
+            <span>
+              {reviewedCount === reviewable.length ? (
+                <>
+                  <CheckCircle2 size={15} /> Hai controllato tutte le pagine cambiate: puoi scaricare il PDF.
+                </>
+              ) : (
+                <>
+                  Pagine cambiate controllate: <b>{reviewedCount}</b> di {reviewable.length}
+                </>
+              )}
+            </span>
+            <div className="progress">
+              <div
+                className="progress-bar"
+                style={{ width: `${Math.round((reviewedCount / reviewable.length) * 100)}%` }}
+              />
+            </div>
+          </div>
+        )}
       </section>
 
       {project.flattenedSuspected && !project.cleanFile && (
@@ -126,22 +137,6 @@ export function Review({ project, plans, onOpen, onAddClean }: Props) {
           </div>
         </div>
       )}
-
-      <div className="filters">
-        {(
-          [
-            ["todo", `Da controllare (${stats.todo})`],
-            ["all", `Tutte (${plans.length})`],
-            ["modified", `Modificate (${stats.modified})`],
-            ["new", `Nuove (${stats.new})`],
-            ["identical", `Identiche (${stats.identical})`],
-          ] as [Filter, string][]
-        ).map(([k, label]) => (
-          <button key={k} className={`chip ${filter === k ? "active" : ""}`} onClick={() => setFilter(k)}>
-            {label}
-          </button>
-        ))}
-      </div>
 
       {shown.length === 0 ? (
         <div className="empty card">
