@@ -63,12 +63,16 @@ function drawPage(
   pageNo: number,
   changedSys = -1,
 ) {
-  page.drawText(title, { x: 50, y: 790, size: 15, font: bold });
-  page.drawText("Partitura di esempio", { x: W - 170, y: 792, size: 9, font });
+  // Intestazione e numero di pagina "a specchio": cambiano lato tra pagine pari e dispari
+  const odd = pageNo % 2 === 1;
+  const sub = "Partitura di esempio";
+  const titleW = bold.widthOfTextAtSize(title, 15);
+  page.drawText(title, { x: odd ? 50 : W - 50 - titleW, y: 790, size: 15, font: bold });
+  page.drawText(sub, { x: odd ? W - 50 - font.widthOfTextAtSize(sub, 9) : 50, y: 792, size: 9, font });
   systems.forEach((s, k) => drawSystem(page, font, TOP - k * SYS_GAP, s, k === changedSys));
-  // numero di pagina in basso, al centro
+  // numero di pagina in basso, sul lato esterno
   const label = String(pageNo);
-  page.drawText(label, { x: W / 2 - font.widthOfTextAtSize(label, 10) / 2, y: 36, size: 10, font });
+  page.drawText(label, { x: odd ? W - 50 - font.widthOfTextAtSize(label, 10) : 50, y: 36, size: 10, font });
 }
 
 /** Annotazione a mano libera (come quelle della penna su iPad). */

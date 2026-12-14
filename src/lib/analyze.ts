@@ -45,9 +45,11 @@ const yieldUI = () => new Promise((r) => setTimeout(r, 0));
 async function readMeta(doc: PDFDocumentProxy, index: number): Promise<PageMeta> {
   const page = await doc.getPage(index + 1);
   const canvas = await renderToWidth(page, THUMB_W, false);
-  const { tokens, margins } = await pageText(page);
+  const { tokens, numRects, bandRects, bandSig } = await pageText(page);
   const view = normRect(page.view);
   const vp = page.getViewport({ scale: 1 });
+  const gray = toGray(canvas);
+  maskMargins(canvas, page, [...numRects, ...bandRects] as Rect[]);
   const meta: PageMeta = {
     index,
     view,
@@ -56,8 +58,11 @@ async function readMeta(doc: PDFDocumentProxy, index: number): Promise<PageMeta>
     height: vp.height,
     text: tokens.join(" "),
     tokens,
-    margins: margins as Rect[],
-    gray: toGray(canvas),
+    margins: numRects as Rect[],
+    bandRects: bandRects as Rect[],
+    bandSig,
+    gray,
+    grayF: toGray(canvas),
     grayW: canvas.width,
     grayH: canvas.height,
   };
@@ -92,13 +97,70 @@ function similarityMatrix(oldMeta: PageMeta[], newMeta: PageMeta[]): number[][] 
   return oldMeta.map((om, i) =>
     newMeta.map((nm, j) => {
       const img = Math.max(0, correlation(og[i], ng[j]));
+      // la stessa intestazione (es. titolo della scena) è un indizio che sia la stessa pagina
+      const head = om.bandSig && om.bandSig === nm.bandSig ? 0.12 : 0;
       if (om.tokens.length >= 5 && nm.tokens.length >= 5) {
         const txt = dice(ot[i], om.tokens.length, nt[j], nm.tokens.length);
-        return 0.55 * txt + 0.45 * img;
+        return Math.min(1, 0.55 * txt + 0.45 * img + head);
       }
-      return img;
+      return Math.min(1, img + head);
     }),
   );
+}
+
+/**
+ * Abbina le pagine nuove a quelle vecchie in due passi:
+ * 1. "ancore": coppie praticamente identiche (confronto fine), in qualunque posizione: trova anche le pagine
+ *    spostate di posto e non si confonde tra pagine che si somigliano (tutte righe e note);
+ * 2. le pagine rimaste (modificate, nuove, tolte) vengono abbinate in sequenza.
+ */
+function matchPages(oldMeta: PageMeta[], newMeta: PageMeta[], sim: number[][]): (number | null)[] {
+  const m = newMeta.length;
+  const GW = 60,
+    GH = 85;
+  const grid = (x: PageMeta) => inkGrid({ data: x.gray, w: x.grayW, h: x.grayH }, GW, GH);
+  const og = oldMeta.map(grid),
+    ng = newMeta.map(grid);
+  const mean = (a: Float32Array) => a.reduce((s, v) => s + v, 0) / a.length;
+  const oInk = og.map(mean),
+    nInk = ng.map(mean);
+  const cand: { i: number; j: number; s: number }[] = [];
+  const img = (x: PageMeta): GrayImage => ({ data: x.grayF, w: x.grayW, h: x.grayH });
+  for (let j = 0; j < m; j++) {
+    if (nInk[j] < 2) continue; // pagina vuota: ambigua, la lasciamo al passo 2
+    // pre-selezione economica con la griglia, poi confronto pixel per pixel solo sui migliori
+    const best = og
+      .map((g, i) => ({ i, f: oInk[i] < 2 ? -1 : correlation(g, ng[j]) }))
+      .filter((x) => x.f >= 0.8)
+      .sort((x, y) => y.f - x.f)
+      .slice(0, 6);
+    for (const { i } of best) {
+      const d = diffFraction(img(oldMeta[i]), img(newMeta[j]));
+      if (d <= 0.002) cand.push({ i, j, s: -(d + 0.00005 * Math.abs(i - j)) }); // a parità, la più vicina
+    }
+  }
+  cand.sort((a, b) => b.s - a.s);
+  const match: (number | null)[] = new Array(m).fill(null);
+  const usedOld = new Set<number>();
+  for (const c of cand) {
+    if (match[c.j] === null && !usedOld.has(c.i)) {
+      match[c.j] = c.i;
+      usedOld.add(c.i);
+    }
+  }
+  const restOld = oldMeta.map((_, i) => i).filter((i) => !usedOld.has(i));
+  const restNew = newMeta.map((_, j) => j).filter((j) => match[j] === null);
+  if (restOld.length && restNew.length) {
+    const sub = alignPages(
+      restOld.map((i) => restNew.map((j) => sim[i][j])),
+      restOld.length,
+      restNew.length,
+    );
+    sub.forEach((o, k) => {
+      if (o !== null) match[restNew[k]] = restOld[o];
+    });
+  }
+  return match;
 }
 
 /** Allineamento di sequenze (come un "diff"): abbina le pagine mantenendo l'ordine. */
@@ -154,8 +216,26 @@ function maskMargins(c: HTMLCanvasElement, page: Awaited<ReturnType<PDFDocumentP
   }
 }
 
-export async function midGray(doc: PDFDocumentProxy, index: number, margins: Rect[] = []): Promise<GrayImage> {
-  const key = `${docKey(doc)}:${index}`;
+/**
+ * Zone da ignorare confrontando una pagina vecchia e una nuova: i numeri di pagina sempre; il testo di
+ * intestazione/piè di pagina solo se è lo stesso nelle due pagine (anche se spostato da un lato all'altro).
+ */
+export function pairMask(om: PageMeta, nm: PageMeta) {
+  const same = om.bandSig === nm.bandSig;
+  return {
+    old: same ? [...om.margins, ...om.bandRects] : om.margins,
+    neu: same ? [...nm.margins, ...nm.bandRects] : nm.margins,
+    key: same ? "t" : "n",
+  };
+}
+
+export async function midGray(
+  doc: PDFDocumentProxy,
+  index: number,
+  margins: Rect[] = [],
+  maskKey = "n",
+): Promise<GrayImage> {
+  const key = `${docKey(doc)}:${index}:${maskKey}`;
   const hit = midCache.get(key);
   if (hit) {
     midCache.delete(key);
@@ -194,9 +274,10 @@ export async function autoAlign(
   if (!items.length) return { offsets, uncertain };
   const om = p.oldMeta[oldIndex],
     nm = p.newMeta[newIndex];
+  const mk = pairMask(p.oldMeta[oldIndex], p.newMeta[newIndex]);
   const [oImg, nImg] = await Promise.all([
-    midGray(refDoc(p, oldIndex), oldIndex, p.oldMeta[oldIndex].margins),
-    midGray(p.newDoc, newIndex, p.newMeta[newIndex].margins),
+    midGray(refDoc(p, oldIndex), oldIndex, mk.old, mk.key),
+    midGray(p.newDoc, newIndex, mk.neu, mk.key),
   ]);
   const oPage = await refDoc(p, oldIndex).getPage(oldIndex + 1);
   const nPage = await p.newDoc.getPage(newIndex + 1);
@@ -228,9 +309,10 @@ export async function autoAlign(
 }
 
 export async function computeChanges(p: Project, oldIndex: number, newIndex: number) {
+  const mk = pairMask(p.oldMeta[oldIndex], p.newMeta[newIndex]);
   const [oImg, nImg] = await Promise.all([
-    midGray(refDoc(p, oldIndex), oldIndex, p.oldMeta[oldIndex].margins),
-    midGray(p.newDoc, newIndex, p.newMeta[newIndex].margins),
+    midGray(refDoc(p, oldIndex), oldIndex, mk.old, mk.key),
+    midGray(p.newDoc, newIndex, mk.neu, mk.key),
   ]);
   const { boxes, fraction } = changeBoxes(oImg, nImg);
   const nPage = await p.newDoc.getPage(newIndex + 1);
@@ -305,10 +387,11 @@ async function classifyPair(
 ): Promise<PairClass> {
   const om = p.oldMeta[oi],
     nm = p.newMeta[nj];
-  if (!sameTokens(om.tokens, nm.tokens)) return { status: "modified", useOldPage: false };
+  if (!sameTokens(om.tokens, nm.tokens) || om.bandSig !== nm.bandSig) return { status: "modified", useOldPage: false };
   const df = diffFraction({ data: om.gray, w: om.grayW, h: om.grayH }, { data: nm.gray, w: nm.grayW, h: nm.grayH });
   if (df > 0.05) return { status: "modified", useOldPage: false };
-  const cmp = await preciseCompare(refDoc(p, oi), oi, om.margins, p.newDoc, nj, nm.margins);
+  const mk = pairMask(om, nm);
+  const cmp = await preciseCompare(refDoc(p, oi), oi, mk.old, p.newDoc, nj, mk.neu);
   if (cmp.musicCells > 0) return { status: "modified", useOldPage: false };
   // Pagina uguale. Se senza la versione pulita restano segni colorati, sono appunti "stampati":
   // teniamo la pagina vecchia così com'è.
@@ -486,7 +569,7 @@ export async function analyze(
   progress("Abbino le pagine vecchie e nuove…", 0.6);
   await yieldUI();
   const sim = similarityMatrix(oldMeta, newMeta);
-  const match = alignPages(sim, nOld, m);
+  const match = matchPages(oldMeta, newMeta, sim);
 
   const plans: PagePlan[] = [];
   let bakedPages = 0;

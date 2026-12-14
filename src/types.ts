@@ -57,10 +57,16 @@ export interface PageMeta {
   height: number;
   text: string;
   tokens: string[];
-  /** Zone dei numeri di pagina (unità PDF): ignorate nei confronti */
+  /** Zone dei numeri di pagina (unità PDF): sempre ignorate nei confronti */
   margins: Rect[];
+  /** Zone del testo di intestazione/piè di pagina: ignorate se le due pagine hanno la stessa intestazione */
+  bandRects: Rect[];
+  /** Firma del testo di intestazione (vedi pageText) */
+  bandSig: string;
   /** Miniatura in scala di grigi per il confronto */
   gray: Uint8ClampedArray;
+  /** Come gray, ma con intestazioni, piè di pagina e numeri di pagina cancellati (per trovare le pagine identiche) */
+  grayF: Uint8ClampedArray;
   grayW: number;
   grayH: number;
 }

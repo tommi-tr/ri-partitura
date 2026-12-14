@@ -79,32 +79,51 @@ export function toGray(canvas: HTMLCanvasElement): Uint8ClampedArray {
   return out;
 }
 
-/**
- * Testo della pagina. I numeri di pagina (numeri soli nella fascia alta o bassa della pagina) non vengono
- * contati come testo: restituiamo invece la loro posizione, così il confronto può ignorarli.
- */
-export async function pageText(page: PDFPageProxy): Promise<{ tokens: string[]; margins: [number, number, number, number][] }> {
+type R4 = [number, number, number, number];
+
+export interface PageTextInfo {
+  /** Testo del corpo della pagina (senza intestazioni, piè di pagina e numeri di pagina) */
+  tokens: string[];
+  /** Numeri di pagina (anche "pag. 12", "3/80"): sempre ignorati nei confronti */
+  numRects: R4[];
+  /** Altro testo nella fascia alta/bassa (intestazioni, titoli correnti, date, versioni) */
+  bandRects: R4[];
+  /** Firma del testo di intestazione: parole in minuscolo, cifre sostituite da #, in ordine alfabetico.
+   *  Due pagine con la stessa firma hanno la stessa intestazione anche se è specchiata o con numeri diversi. */
+  bandSig: string;
+}
+
+const PAGE_NUMBER = /^(?:pag(?:ina)?\.?|p\.?|page)?[\s\-–—.]*\d{1,4}(?:\s*(?:\/|di|of)\s*\d{1,4})?[\s\-–—.]*$/i;
+
+/** Testo della pagina, separando corpo, numeri di pagina e intestazioni/piè di pagina. */
+export async function pageText(page: PDFPageProxy): Promise<PageTextInfo> {
   const tc = await page.getTextContent();
   const [, y1, , y2] = page.view;
   const h = Math.abs(y2 - y1);
   const lo = Math.min(y1, y2);
   const tokens: string[] = [];
-  const margins: [number, number, number, number][] = [];
+  const numRects: R4[] = [];
+  const bandRects: R4[] = [];
+  const bandWords: string[] = [];
   for (const item of tc.items) {
     if (!("str" in item)) continue;
     const s = item.str.trim();
     if (!s) continue;
     const t = item.transform as number[];
     const inBand = t[5] < lo + 0.09 * h || t[5] > lo + 0.91 * h;
-    if (inBand && /^[-–—.\s]*\d{1,4}[-–—.\s]*$/.test(s)) {
-      const w = item.width || 10;
-      const hh = item.height || 10;
-      margins.push([t[4] - 3, t[5] - 3, t[4] + w + 3, t[5] + hh + 3]);
+    if (!inBand) {
+      tokens.push(s);
       continue;
     }
-    tokens.push(s);
+    const rect: R4 = [t[4] - 3, t[5] - 3, t[4] + (item.width || 10) + 3, t[5] + (item.height || 10) + 3];
+    if (PAGE_NUMBER.test(s)) {
+      numRects.push(rect);
+    } else {
+      bandRects.push(rect);
+      bandWords.push(s.toLowerCase().replace(/\d+/g, "#").replace(/\s+/g, " "));
+    }
   }
-  return { tokens, margins };
+  return { tokens, numRects, bandRects, bandSig: bandWords.sort().join("|") };
 }
 
 type Viewport = ReturnType<PDFPageProxy["getViewport"]>;
