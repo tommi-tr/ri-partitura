@@ -1,0 +1,718 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from "react";
+import {
+  AlertTriangle,
+  Ban,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Eye,
+  Hand,
+  Layers,
+  Loader2,
+  MousePointer2,
+  Redo2,
+  RotateCcw,
+  SquareDashed,
+  Undo2,
+  Wand2,
+  X,
+  ZoomIn,
+  ZoomOut,
+  Columns2,
+} from "lucide-react";
+import type { Offset, PagePlan, Rect } from "../types";
+import { autoAlign, planForPair, refDoc, type Project } from "../lib/analyze";
+import { getSprites, type Sprite } from "../lib/sprites";
+import { mapRect } from "../lib/geometry";
+import { renderPage, vpRect, type PDFPageProxy } from "../lib/pdfjs";
+import { statusLabel } from "./Review";
+
+type View = "new" | "overlay" | "side";
+type Tool = "select" | "pan";
+
+interface Props {
+  project: Project;
+  plans: PagePlan[];
+  index: number;
+  onChangePlan: (plan: PagePlan) => void;
+  onNavigate: (newIndex: number) => void;
+  onClose: () => void;
+}
+
+interface Snapshot {
+  offsets: Record<string, Offset>;
+  excluded: Record<string, boolean>;
+}
+
+const MAX_RENDER_W = 2600;
+
+async function canvasToUrl(c: HTMLCanvasElement, type = "image/png") {
+  const b = await new Promise<Blob | null>((r) => c.toBlob(r, type, 0.92));
+  return b ? URL.createObjectURL(b) : "";
+}
+
+/** Colora di rosso l'inchiostro della pagina vecchia, per il confronto in trasparenza. */
+function tintRed(src: HTMLCanvasElement): HTMLCanvasElement {
+  const ctx = src.getContext("2d", { willReadFrequently: true })!;
+  const img = ctx.getImageData(0, 0, src.width, src.height);
+  const d = img.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const g = (d[i] + d[i + 1] + d[i + 2]) / 3;
+    d[i] = 230;
+    d[i + 1] = 30;
+    d[i + 2] = 60;
+    d[i + 3] = 255 - g;
+  }
+  const out = document.createElement("canvas");
+  out.width = src.width;
+  out.height = src.height;
+  out.getContext("2d")!.putImageData(img, 0, 0);
+  return out;
+}
+
+export function Editor({ project, plans, index, onChangePlan, onNavigate, onClose }: Props) {
+  const plan = plans[index];
+  const nm = project.newMeta[index];
+  const om = plan.oldIndex !== null ? project.oldMeta[plan.oldIndex] : null;
+  const items = useMemo(() => (plan.oldIndex !== null ? project.items[plan.oldIndex] : []), [project, plan.oldIndex]);
+
+  const [view, setView] = useState<View>(plan.status === "modified" ? "overlay" : "new");
+  const [tool, setTool] = useState<Tool>("select");
+  const [showChanges, setShowChanges] = useState(!plan.rewritten);
+  const [overlayOpacity, setOverlayOpacity] = useState(0.55);
+  const [zoom, setZoom] = useState(1);
+  const [stageW, setStageW] = useState(800);
+  const [bgUrl, setBgUrl] = useState<string>();
+  const [oldUrl, setOldUrl] = useState<string>();
+  const [oldAnnUrl, setOldAnnUrl] = useState<string>();
+  const [sprites, setSprites] = useState<Record<string, Sprite>>({});
+  const [loadingSprites, setLoadingSprites] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [drag, setDrag] = useState<{ dx: number; dy: number } | null>(null);
+  const [marquee, setMarquee] = useState<[number, number, number, number] | null>(null);
+  const [busy, setBusy] = useState<string>();
+  const [history, setHistory] = useState<{ stack: Snapshot[]; pos: number }>({
+    stack: [{ offsets: plan.offsets, excluded: plan.excluded }],
+    pos: 0,
+  });
+  const scroller = useRef<HTMLDivElement>(null);
+  const stage = useRef<HTMLDivElement>(null);
+  const pageRef = useRef<PDFPageProxy | null>(null);
+  const [vpTick, setVpTick] = useState(0);
+
+  // reset quando si cambia pagina
+  useEffect(() => {
+    setSelected(new Set());
+    setHistory({ stack: [{ offsets: plan.offsets, excluded: plan.excluded }], pos: 0 });
+    setView(plan.status === "modified" ? "overlay" : "new");
+    setShowChanges(!plan.rewritten);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [index, plan.oldIndex]);
+
+  // larghezza disponibile
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setStageW(el.clientWidth));
+    ro.observe(el);
+    setStageW(el.clientWidth);
+    return () => ro.disconnect();
+  }, []);
+
+  const side = view === "side" && om !== null;
+  const fitW = Math.max(200, (side ? stageW / 2 - 28 : Math.min(stageW - 32, 1100)) * 1);
+  const cssW = fitW * zoom;
+  const scale = cssW / nm.width; // px CSS per unità PDF
+  const cssH = nm.height * scale;
+
+  // pagina nuova
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      const page = await project.newDoc.getPage(index + 1);
+      pageRef.current = page;
+      setVpTick((t) => t + 1);
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const s = Math.min(scale * dpr, MAX_RENDER_W / nm.width);
+      const c = await renderPage(page, { scale: s, annotations: false });
+      const url = await canvasToUrl(c, "image/jpeg");
+      if (alive) setBgUrl((old) => (old && URL.revokeObjectURL(old), url));
+    })();
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project, index, Math.round(scale * 20)]);
+
+  // pagina vecchia (in trasparenza / affiancata)
+  useEffect(() => {
+    if (plan.oldIndex === null || view === "new") return;
+    let alive = true;
+    (async () => {
+      const oi = plan.oldIndex!;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      if (view === "overlay") {
+        const doc = refDoc(project, oi);
+        const page = await doc.getPage(oi + 1);
+        const s = Math.min((cssW / project.oldMeta[oi].width) * dpr, MAX_RENDER_W / project.oldMeta[oi].width);
+        const c = await renderPage(page, { scale: s, annotations: false });
+        const url = await canvasToUrl(tintRed(c));
+        if (alive) setOldUrl((o) => (o && URL.revokeObjectURL(o), url));
+      } else {
+        const page = await project.oldDoc.getPage(oi + 1);
+        const s = Math.min((cssW / project.oldMeta[oi].width) * dpr, MAX_RENDER_W / project.oldMeta[oi].width);
+        const c = await renderPage(page, { scale: s, annotations: true });
+        const url = await canvasToUrl(c, "image/jpeg");
+        if (alive) setOldAnnUrl((o) => (o && URL.revokeObjectURL(o), url));
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project, plan.oldIndex, view, Math.round(cssW / 20)]);
+
+  // immagini degli appunti
+  useEffect(() => {
+    if (plan.oldIndex === null) {
+      setSprites({});
+      return;
+    }
+    let alive = true;
+    setLoadingSprites(true);
+    getSprites(project, plan.oldIndex)
+      .then((s) => alive && setSprites(s))
+      .finally(() => alive && setLoadingSprites(false));
+    return () => {
+      alive = false;
+    };
+  }, [project, plan.oldIndex]);
+
+  // ---------- geometria ----------
+  const vp = useMemo(() => {
+    const page = pageRef.current;
+    return page ? page.getViewport({ scale }) : null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scale, vpTick]);
+
+  const boxOf = useCallback(
+    (rect: Rect, off?: Offset): [number, number, number, number] | null => {
+      if (!vp || !om) return null;
+      const r = vpRect(vp, mapRect(rect, om.view, nm.view, off));
+      return [r[0], r[1], r[2] - r[0], r[3] - r[1]];
+    },
+    [vp, om, nm],
+  );
+
+  const pxToPdf = useCallback(
+    (dx: number, dy: number): Offset => {
+      if (!vp) return { dx: 0, dy: 0 };
+      const a = vp.convertToPdfPoint(0, 0);
+      const b = vp.convertToPdfPoint(dx, dy);
+      return { dx: b[0] - a[0], dy: b[1] - a[1] };
+    },
+    [vp],
+  );
+
+  const itemBoxes = useMemo(() => {
+    const m: Record<string, [number, number, number, number]> = {};
+    for (const it of items) {
+      const b = boxOf(sprites[it.id]?.rect ?? it.rect, plan.offsets[it.id]);
+      if (b) m[it.id] = b;
+    }
+    return m;
+  }, [items, sprites, plan.offsets, boxOf]);
+
+  // ---------- modifiche con cronologia ----------
+  const commit = useCallback(
+    (snap: Snapshot, extra?: Partial<PagePlan>) => {
+      onChangePlan({ ...plan, ...snap, ...extra });
+      setHistory((h) => {
+        const stack = h.stack.slice(0, h.pos + 1);
+        stack.push(snap);
+        return { stack: stack.slice(-80), pos: Math.min(stack.length, 80) - 1 };
+      });
+    },
+    [plan, onChangePlan],
+  );
+
+  const moveSelected = useCallback(
+    (d: Offset) => {
+      if (!selected.size) return;
+      const offsets = { ...plan.offsets };
+      const uncertain = { ...plan.uncertain };
+      for (const id of selected) {
+        const o = offsets[id] ?? { dx: 0, dy: 0 };
+        offsets[id] = { dx: o.dx + d.dx, dy: o.dy + d.dy };
+        delete uncertain[id];
+      }
+      commit({ offsets, excluded: plan.excluded }, { uncertain });
+    },
+    [selected, plan, commit],
+  );
+
+  const toggleExclude = useCallback(() => {
+    const ids = selected.size ? [...selected] : [];
+    if (!ids.length) return;
+    const allExcluded = ids.every((id) => plan.excluded[id]);
+    const excluded = { ...plan.excluded };
+    for (const id of ids) {
+      if (allExcluded) delete excluded[id];
+      else excluded[id] = true;
+    }
+    commit({ offsets: plan.offsets, excluded });
+  }, [selected, plan, commit]);
+
+  const undo = useCallback(() => {
+    if (history.pos <= 0) return;
+    const pos = history.pos - 1;
+    setHistory({ ...history, pos });
+    onChangePlan({ ...plan, ...history.stack[pos] });
+  }, [history, plan, onChangePlan]);
+
+  const redo = useCallback(() => {
+    if (history.pos >= history.stack.length - 1) return;
+    const pos = history.pos + 1;
+    setHistory({ ...history, pos });
+    onChangePlan({ ...plan, ...history.stack[pos] });
+  }, [history, plan, onChangePlan]);
+
+  const resetPositions = () => {
+    const ids = selected.size ? selected : new Set(items.map((i) => i.id));
+    const offsets = { ...plan.offsets };
+    for (const id of ids) delete offsets[id];
+    commit({ offsets, excluded: plan.excluded });
+  };
+
+  const runAutoAlign = async () => {
+    if (plan.oldIndex === null) return;
+    setBusy("Cerco dove si è spostata la musica…");
+    try {
+      const ids = selected.size ? selected : undefined;
+      const res = await autoAlign(project, plan.oldIndex, index, ids);
+      const offsets = { ...plan.offsets, ...res.offsets };
+      const uncertain = { ...plan.uncertain };
+      for (const id of Object.keys(res.offsets)) delete uncertain[id];
+      Object.assign(uncertain, res.uncertain);
+      commit({ offsets, excluded: plan.excluded }, { uncertain });
+    } finally {
+      setBusy(undefined);
+    }
+  };
+
+  const changeSource = async (v: string) => {
+    const oldIndex = v === "" ? null : Number(v);
+    setBusy("Preparo la pagina…");
+    try {
+      const np = await planForPair(project, index, oldIndex);
+      np.keepOldAsReference = plan.keepOldAsReference;
+      onChangePlan(np);
+    } finally {
+      setBusy(undefined);
+    }
+  };
+
+  const markReviewedAndNext = () => {
+    onChangePlan({ ...plan, reviewed: true });
+    const next =
+      plans.find((p) => p.newIndex > index && p.status !== "identical" && !p.reviewed) ??
+      plans.find((p) => p.newIndex !== index && p.status !== "identical" && !p.reviewed);
+    if (next) onNavigate(next.newIndex);
+    else onClose();
+  };
+
+  // ---------- tastiera ----------
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement)?.closest("select, input")) return;
+      const mod = e.metaKey || e.ctrlKey;
+      const step = e.shiftKey ? 6 : 1;
+      if (e.key === "Escape") {
+        if (selected.size) setSelected(new Set());
+        else onClose();
+      } else if (mod && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) redo();
+        else undo();
+      } else if (mod && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        redo();
+      } else if (mod && e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        setSelected(new Set(items.map((i) => i.id)));
+      } else if (e.key === "Delete" || e.key === "Backspace") {
+        e.preventDefault();
+        toggleExclude();
+      } else if (e.key.startsWith("Arrow") && selected.size) {
+        e.preventDefault();
+        const px = { ArrowUp: [0, -step], ArrowDown: [0, step], ArrowLeft: [-step, 0], ArrowRight: [step, 0] }[
+          e.key
+        ] as [number, number];
+        moveSelected(pxToPdf(px[0], px[1]));
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selected, items, undo, redo, toggleExclude, moveSelected, pxToPdf, onClose]);
+
+  // ---------- puntatore ----------
+  const gesture = useRef<
+    | { kind: "drag"; x: number; y: number; id: number }
+    | { kind: "marquee"; x: number; y: number; additive: boolean; id: number }
+    | null
+  >(null);
+
+  const localPoint = (e: RPointerEvent) => {
+    const r = stage.current!.getBoundingClientRect();
+    return [e.clientX - r.left, e.clientY - r.top] as [number, number];
+  };
+
+  const hitItem = (x: number, y: number) => {
+    // l'elemento più piccolo sotto il puntatore
+    let best: string | null = null,
+      area = Infinity;
+    for (const it of items) {
+      const b = itemBoxes[it.id];
+      if (!b) continue;
+      const pad = 4;
+      if (x >= b[0] - pad && x <= b[0] + b[2] + pad && y >= b[1] - pad && y <= b[1] + b[3] + pad) {
+        if (b[2] * b[3] < area) {
+          area = b[2] * b[3];
+          best = it.id;
+        }
+      }
+    }
+    return best;
+  };
+
+  const onPointerDown = (e: RPointerEvent) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    const [x, y] = localPoint(e);
+    const hit = hitItem(x, y);
+    const additive = e.shiftKey || e.metaKey || e.ctrlKey;
+    if (hit) {
+      e.preventDefault();
+      let sel = selected;
+      if (additive) {
+        sel = new Set(selected);
+        if (sel.has(hit)) sel.delete(hit);
+        else sel.add(hit);
+      } else if (!selected.has(hit)) {
+        sel = new Set([hit]);
+      }
+      setSelected(sel);
+      if (sel.has(hit)) {
+        gesture.current = { kind: "drag", x, y, id: e.pointerId };
+        stage.current!.setPointerCapture(e.pointerId);
+      }
+    } else if (tool === "select") {
+      e.preventDefault();
+      gesture.current = { kind: "marquee", x, y, additive, id: e.pointerId };
+      stage.current!.setPointerCapture(e.pointerId);
+      setMarquee([x, y, 0, 0]);
+      if (!additive) setSelected(new Set());
+    }
+  };
+
+  const onPointerMove = (e: RPointerEvent) => {
+    const g = gesture.current;
+    if (!g || g.id !== e.pointerId) return;
+    const [x, y] = localPoint(e);
+    if (g.kind === "drag") setDrag({ dx: x - g.x, dy: y - g.y });
+    else setMarquee([Math.min(g.x, x), Math.min(g.y, y), Math.abs(x - g.x), Math.abs(y - g.y)]);
+  };
+
+  const onPointerUp = (e: RPointerEvent) => {
+    const g = gesture.current;
+    if (!g || g.id !== e.pointerId) return;
+    gesture.current = null;
+    if (g.kind === "drag") {
+      if (drag && (Math.abs(drag.dx) > 1 || Math.abs(drag.dy) > 1)) moveSelected(pxToPdf(drag.dx, drag.dy));
+      setDrag(null);
+    } else if (marquee) {
+      const [mx, my, mw, mh] = marquee;
+      if (mw > 3 || mh > 3) {
+        const sel = new Set(g.additive ? selected : []);
+        for (const it of items) {
+          const b = itemBoxes[it.id];
+          if (b && b[0] < mx + mw && b[0] + b[2] > mx && b[1] < my + mh && b[1] + b[3] > my) sel.add(it.id);
+        }
+        setSelected(sel);
+      }
+      setMarquee(null);
+    }
+  };
+
+  // ---------- rendering ----------
+  const idx = plans.findIndex((p) => p.newIndex === index);
+  const prev = idx > 0 ? plans[idx - 1].newIndex : null;
+  const next = idx < plans.length - 1 ? plans[idx + 1].newIndex : null;
+  const nSel = selected.size;
+  const selExcluded = nSel > 0 && [...selected].every((id) => plan.excluded[id]);
+  const uncertainCount = items.filter((i) => plan.uncertain[i.id] && !plan.excluded[i.id]).length;
+
+  return (
+    <div className="editor">
+      <header className="ed-head">
+        <button className="icon-btn" onClick={onClose} title="Chiudi (Esc)">
+          <X size={20} />
+        </button>
+        <div className="ed-title">
+          <span className={`badge b-${plan.status}`}>{statusLabel(plan)}</span>
+          <strong style={{ whiteSpace: "nowrap" }}>Pagina {index + 1}</strong>
+          <span className="muted hide-md">di {plans.length}</span>
+        </div>
+        <label className="source">
+          <span className="hide-md">Appunti presi da</span>
+          <select value={plan.oldIndex ?? ""} onChange={(e) => changeSource(e.target.value)}>
+            <option value="">nessuna pagina</option>
+            {project.oldMeta.map((m) => (
+              <option key={m.index} value={m.index}>
+                vecchia p. {m.index + 1}
+                {m.index === plan.autoOldIndex ? " (automatico)" : ""}
+                {project.items[m.index].length ? ` · ${project.items[m.index].length} appunti` : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="spacer" />
+        <button className="icon-btn" disabled={prev === null} onClick={() => prev !== null && onNavigate(prev)} title="Pagina precedente">
+          <ChevronLeft size={20} />
+        </button>
+        <button className="icon-btn" disabled={next === null} onClick={() => next !== null && onNavigate(next)} title="Pagina successiva">
+          <ChevronRight size={20} />
+        </button>
+        <button className="btn primary" onClick={markReviewedAndNext}>
+          <Check size={18} /> <span className="hide-sm">{plan.reviewed ? "Avanti" : "Fatto, avanti"}</span>
+        </button>
+      </header>
+
+      <div className="ed-toolbar">
+        <div className="seg">
+          <button className={view === "new" ? "on" : ""} onClick={() => setView("new")} title="Solo la pagina nuova">
+            <Eye size={16} /> <span>Nuova</span>
+          </button>
+          <button
+            className={view === "overlay" ? "on" : ""}
+            disabled={plan.oldIndex === null}
+            onClick={() => setView("overlay")}
+            title="La pagina vecchia in rosso, in trasparenza"
+          >
+            <Layers size={16} /> <span>Sovrapposta</span>
+          </button>
+          <button
+            className={view === "side" ? "on" : ""}
+            disabled={plan.oldIndex === null}
+            onClick={() => setView("side")}
+            title="Vecchia con appunti e nuova affiancate"
+          >
+            <Columns2 size={16} /> <span>Affiancate</span>
+          </button>
+        </div>
+        {view === "overlay" && (
+          <input
+            className="opacity"
+            type="range"
+            min={0.1}
+            max={1}
+            step={0.05}
+            value={overlayOpacity}
+            onChange={(e) => setOverlayOpacity(Number(e.target.value))}
+            title="Trasparenza della pagina vecchia"
+          />
+        )}
+        <button
+          className={`tbtn ${showChanges ? "on" : ""}`}
+          onClick={() => setShowChanges(!showChanges)}
+          disabled={!plan.changes.length}
+          title="Evidenzia le zone cambiate"
+        >
+          <SquareDashed size={16} /> <span>Zone cambiate</span>
+        </button>
+        <div className="sep" />
+        <div className="seg">
+          <button className={tool === "select" ? "on" : ""} onClick={() => setTool("select")} title="Seleziona trascinando un rettangolo">
+            <MousePointer2 size={16} />
+          </button>
+          <button className={tool === "pan" ? "on" : ""} onClick={() => setTool("pan")} title="Scorri la pagina col dito">
+            <Hand size={16} />
+          </button>
+        </div>
+        <button className="tbtn" onClick={() => setZoom((z) => Math.max(0.5, z / 1.25))} title="Riduci">
+          <ZoomOut size={16} />
+        </button>
+        <button className="tbtn zoom-label" onClick={() => setZoom(1)} title="Adatta">
+          {Math.round(zoom * 100)}%
+        </button>
+        <button className="tbtn" onClick={() => setZoom((z) => Math.min(4, z * 1.25))} title="Ingrandisci">
+          <ZoomIn size={16} />
+        </button>
+        <div className="sep" />
+        <button className="tbtn" onClick={undo} disabled={history.pos <= 0} title="Annulla (Ctrl+Z)">
+          <Undo2 size={16} />
+        </button>
+        <button className="tbtn" onClick={redo} disabled={history.pos >= history.stack.length - 1} title="Ripeti">
+          <Redo2 size={16} />
+        </button>
+      </div>
+
+      <div className="ed-body">
+        <div className={`ed-scroller tool-${tool}`} ref={scroller}>
+          <div className={`ed-pages ${side ? "side" : ""}`}>
+            {side && (
+              <div className="ed-oldpage" style={{ width: cssW }}>
+                <div className="ed-caption">Versione vecchia (p. {plan.oldIndex! + 1}) con i tuoi appunti</div>
+                {oldAnnUrl ? <img src={oldAnnUrl} alt="" draggable={false} style={{ width: cssW }} /> : <div className="thumb-skeleton" style={{ width: cssW, aspectRatio: `${om!.width / om!.height}` }} />}
+              </div>
+            )}
+            <div>
+              {side && <div className="ed-caption">Versione nuova: sposta qui gli appunti</div>}
+              <div
+                className="ed-stage"
+                ref={stage}
+                style={{ width: cssW, height: cssH, touchAction: tool === "select" ? "none" : "pan-x pan-y pinch-zoom" }}
+                onPointerDown={onPointerDown}
+                onPointerMove={onPointerMove}
+                onPointerUp={onPointerUp}
+                onPointerCancel={onPointerUp}
+              >
+                {bgUrl && <img className="ed-bg" src={bgUrl} alt="" draggable={false} />}
+                {view === "overlay" && oldUrl && (
+                  <img className="ed-overlay" src={oldUrl} alt="" draggable={false} style={{ opacity: overlayOpacity }} />
+                )}
+                {showChanges &&
+                  vp &&
+                  plan.changes.map((r, k) => {
+                    const b = vpRect(vp, r);
+                    return (
+                      <div
+                        key={k}
+                        className="ed-change"
+                        style={{ left: b[0] - 3, top: b[1] - 3, width: b[2] - b[0] + 6, height: b[3] - b[1] + 6 }}
+                      />
+                    );
+                  })}
+                {items.map((it) => {
+                  const b = itemBoxes[it.id];
+                  const s = sprites[it.id];
+                  if (!b) return null;
+                  const isSel = selected.has(it.id);
+                  const t = isSel && drag ? `translate(${drag.dx}px, ${drag.dy}px)` : undefined;
+                  return (
+                    <div
+                      key={it.id}
+                      className={`ed-item ${isSel ? "sel" : ""} ${plan.excluded[it.id] ? "excl" : ""} ${
+                        plan.uncertain[it.id] && !plan.excluded[it.id] ? "unc" : ""
+                      }`}
+                      style={{ left: b[0], top: b[1], width: b[2], height: b[3], transform: t }}
+                    >
+                      {s ? <img src={s.url} alt="" draggable={false} /> : <div className="ed-item-ph" />}
+                    </div>
+                  );
+                })}
+                {marquee && (
+                  <div
+                    className="ed-marquee"
+                    style={{ left: marquee[0], top: marquee[1], width: marquee[2], height: marquee[3] }}
+                  />
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <aside className="ed-side">
+          <div className="ed-panel">
+            <h4>Appunti su questa pagina</h4>
+            {plan.oldIndex === null ? (
+              <p className="muted">
+                Questa pagina non ha una pagina corrispondente nella versione vecchia. Se pensi che ci sia, sceglila in
+                alto in "Appunti presi da".
+              </p>
+            ) : items.length === 0 ? (
+              <p className="muted">Sulla pagina vecchia {plan.oldIndex + 1} non c'erano appunti.</p>
+            ) : (
+              <>
+                <p className="ed-count">
+                  {items.length - items.filter((i) => plan.excluded[i.id]).length} di {items.length} verranno
+                  trasferiti
+                  {loadingSprites && <Loader2 size={14} className="spin" />}
+                </p>
+                {uncertainCount > 0 && (
+                  <p className="warn-text small">
+                    <AlertTriangle size={14} /> {uncertainCount} in giallo: posizione da verificare
+                  </p>
+                )}
+                <div className="ed-actions">
+                  <button className="btn small" onClick={() => setSelected(new Set(items.map((i) => i.id)))}>
+                    Seleziona tutti
+                  </button>
+                  <button className="btn small" onClick={runAutoAlign} disabled={!!busy}>
+                    <Wand2 size={15} /> Allinea {nSel ? "selezionati" : "tutti"} automaticamente
+                  </button>
+                  <button className="btn small" onClick={resetPositions}>
+                    <RotateCcw size={15} /> Rimetti {nSel ? "selezionati" : "tutti"} in posizione originale
+                  </button>
+                  <button className="btn small" onClick={toggleExclude} disabled={!nSel}>
+                    <Ban size={15} /> {selExcluded ? "Trasferisci di nuovo" : "Non trasferire"}{" "}
+                    {nSel ? `(${nSel})` : ""}
+                  </button>
+                </div>
+              </>
+            )}
+            {busy && (
+              <p className="muted small">
+                <Loader2 size={14} className="spin" /> {busy}
+              </p>
+            )}
+          </div>
+
+          {plan.oldIndex !== null && (
+            <div className="ed-panel">
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={plan.keepOldAsReference}
+                  onChange={(e) => onChangePlan({ ...plan, keepOldAsReference: e.target.checked })}
+                />
+                Aggiungi la vecchia pagina annotata subito dopo questa, come riferimento
+              </label>
+              {plan.status === "identical" && (
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={plan.useOldPage}
+                    onChange={(e) => onChangePlan({ ...plan, useOldPage: e.target.checked })}
+                  />
+                  Usa direttamente la pagina vecchia (utile se gli appunti erano "stampati")
+                </label>
+              )}
+            </div>
+          )}
+
+          <div className="ed-panel tips">
+            <h4>Come si fa</h4>
+            <ul>
+              <li>
+                <b>Trascina un rettangolo</b> per selezionare un gruppo di appunti, poi trascinali dove servono.
+              </li>
+              <li>
+                <b>Tocca</b> un appunto per selezionarlo; con <kbd>Shift</kbd> ne aggiungi altri.
+              </li>
+              <li>
+                <b>Frecce</b> della tastiera per spostamenti fini (<kbd>Shift</kbd> = più veloce).
+              </li>
+              <li>
+                Vista <b>Sovrapposta</b>: in rosso la vecchia versione. Dove nero e rosso non coincidono, la musica
+                è cambiata.
+              </li>
+              <li>
+                Sul tablet usa la <Hand size={13} /> per scorrere col dito.
+              </li>
+            </ul>
+          </div>
+        </aside>
+      </div>
+    </div>
+  );
+}
