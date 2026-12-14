@@ -7,16 +7,19 @@ pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 export type { PDFDocumentProxy, PDFPageProxy };
 export const AnnotationMode = pdfjs.AnnotationMode;
 
+/** Indirizzo della cartella dell'app: funziona anche sotto una sottocartella (es. /ripartitura/). */
+const base = new URL(import.meta.env.BASE_URL, window.location.href).href;
+
 export async function openPdf(bytes: Uint8Array, password?: string): Promise<PDFDocumentProxy> {
   // pdf.js trasferisce il buffer al worker: gli passiamo una copia.
   const task = pdfjs.getDocument({
     data: bytes.slice(),
     password,
-    cMapUrl: "/pdfjs/cmaps/",
+    cMapUrl: base + "pdfjs/cmaps/",
     cMapPacked: true,
-    standardFontDataUrl: "/pdfjs/standard_fonts/",
-    wasmUrl: "/pdfjs/wasm/",
-    iccUrl: "/pdfjs/iccs/",
+    standardFontDataUrl: base + "pdfjs/standard_fonts/",
+    wasmUrl: base + "pdfjs/wasm/",
+    iccUrl: base + "pdfjs/iccs/",
   });
   return task.promise;
 }

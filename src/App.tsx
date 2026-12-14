@@ -88,7 +88,7 @@ export default function App() {
     <div className="app">
       <header className="topbar">
         <button className="brand" onClick={restart} title="Torna all'inizio">
-          <img src="/favicon.svg" alt="" />
+          <img src={import.meta.env.BASE_URL + "favicon.svg"} alt="" />
           <span>
             Ri<b>Partitura</b>
           </span>
