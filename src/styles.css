@@ -1430,3 +1430,53 @@ main {
     overflow-x: visible;
   }
 }
+
+/* ---------- editor: ritorno all'elenco, avvisi ---------- */
+.back-btn {
+  flex: none;
+}
+.ed-head:has(+ .saved-note) {
+  border-bottom: none;
+}
+.saved-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  justify-content: flex-end;
+  font-size: 0.78rem;
+  color: var(--ok);
+  background: var(--card);
+  padding: 0 16px 6px;
+  margin-top: -4px;
+  border-bottom: 1px solid var(--line);
+}
+.done-bar,
+.hint-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  font-size: 0.92rem;
+  flex-wrap: wrap;
+}
+.done-bar span,
+.hint-bar span {
+  flex: 1;
+  min-width: 220px;
+}
+.done-bar {
+  background: var(--ok-soft);
+  color: #11622f;
+  border-bottom: 1px solid #b9e3c6;
+}
+.hint-bar {
+  background: var(--accent-soft);
+  color: #3a2d9c;
+  border-bottom: 1px solid #d8d1ff;
+}
+.hint-bar svg {
+  vertical-align: -2px;
+}
+.ov-progress .btn {
+  margin-left: 6px;
+}

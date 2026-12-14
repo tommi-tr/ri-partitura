@@ -147,6 +147,7 @@ export default function App() {
             project={project}
             plans={plans}
             onOpen={setEditing}
+            onExport={() => setExporting(true)}
             onAddClean={(f) => {
               setFiles((x) => ({ ...x, clean: f }));
               run(project.oldFile, project.newFile, f);
@@ -163,6 +164,10 @@ export default function App() {
           onChangePlan={updatePlan}
           onNavigate={setEditing}
           onClose={() => setEditing(null)}
+          onExport={() => {
+            setEditing(null);
+            setExporting(true);
+          }}
         />
       )}
       {exporting && project && (

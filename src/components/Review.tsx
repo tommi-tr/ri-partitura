@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   CircleDashed,
   Copy,
+  Download,
   Info,
   PenLine,
   Trash2,
@@ -22,6 +23,7 @@ interface Props {
   plans: PagePlan[];
   onOpen: (newIndex: number) => void;
   onAddClean: (f: LoadedFile) => void;
+  onExport: () => void;
 }
 
 export function statusLabel(p: PagePlan) {
@@ -34,7 +36,7 @@ export function needsReview(p: PagePlan) {
   return p.status !== "identical" && !p.reviewed;
 }
 
-export function Review({ project, plans, onOpen, onAddClean }: Props) {
+export function Review({ project, plans, onOpen, onAddClean, onExport }: Props) {
   const stats = useMemo(() => {
     const s = { identical: 0, modified: 0, new: 0, todo: 0, notes: 0, uncertain: 0 };
     for (const p of plans) {
@@ -98,7 +100,10 @@ export function Review({ project, plans, onOpen, onAddClean }: Props) {
             <span>
               {reviewedCount === reviewable.length ? (
                 <>
-                  <CheckCircle2 size={15} /> Hai controllato tutte le pagine cambiate: puoi scaricare il PDF.
+                  <CheckCircle2 size={15} /> Hai controllato tutte le pagine cambiate.
+                  <button className="btn primary small" onClick={onExport}>
+                    <Download size={15} /> Scarica il PDF
+                  </button>
                 </>
               ) : (
                 <>

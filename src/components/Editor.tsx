@@ -15,10 +15,12 @@ import {
   SquareDashed,
   Undo2,
   Wand2,
-  X,
   ZoomIn,
   ZoomOut,
   Columns2,
+  LayoutGrid,
+  CheckCircle2,
+  Download,
   Maximize,
   MoveHorizontal,
 } from "lucide-react";
@@ -41,6 +43,7 @@ interface Props {
   onChangePlan: (plan: PagePlan) => void;
   onNavigate: (newIndex: number) => void;
   onClose: () => void;
+  onExport: () => void;
 }
 
 interface Snapshot {
@@ -74,7 +77,7 @@ function tintRed(src: HTMLCanvasElement): HTMLCanvasElement {
   return out;
 }
 
-export function Editor({ project, plans, index, onChangePlan, onNavigate, onClose }: Props) {
+export function Editor({ project, plans, index, onChangePlan, onNavigate, onClose, onExport }: Props) {
   const plan = plans[index];
   const nm = project.newMeta[index];
   const om = plan.oldIndex !== null ? project.oldMeta[plan.oldIndex] : null;
@@ -331,7 +334,14 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
     }
   };
 
-  const toggleReviewed = () => onChangePlan({ ...plan, reviewed: !plan.reviewed });
+  const [hintSeen, setHintSeen] = usePref("hintSeen", false);
+  const [allDone, setAllDone] = useState(false);
+  const toggleReviewed = () => {
+    const reviewed = !plan.reviewed;
+    onChangePlan({ ...plan, reviewed });
+    const othersTodo = plans.some((p) => p.newIndex !== index && p.status !== "identical" && !p.reviewed);
+    setAllDone(reviewed && !othersTodo);
+  };
 
   // ---------- tastiera ----------
   useEffect(() => {
@@ -466,9 +476,6 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
   return (
     <div className="editor">
       <header className="ed-head">
-        <button className="icon-btn" onClick={onClose} title="Chiudi (Esc)">
-          <X size={20} />
-        </button>
         <span className={`badge b-${plan.status}`}>{statusLabel(plan)}</span>
         <label className="source">
           <span className="hide-md">Appunti presi da</span>
@@ -505,7 +512,39 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
             <ChevronRight size={20} />
           </button>
         </nav>
+        <button className="btn back-btn" onClick={onClose} title="Torna all'elenco delle pagine: le modifiche restano salvate">
+          <LayoutGrid size={18} /> <span className="hide-sm">Tutte le pagine</span>
+        </button>
       </header>
+      <div className="saved-note">
+        <CheckCircle2 size={13} /> Le modifiche si salvano da sole: puoi tornare all'elenco senza perdere niente.
+      </div>
+      {allDone && (
+        <div className="done-bar">
+          <CheckCircle2 size={20} />
+          <span>
+            <b>Hai controllato tutte le pagine cambiate.</b> Ora puoi scaricare la partitura con i tuoi appunti.
+          </span>
+          <button className="btn primary small" onClick={onExport}>
+            <Download size={16} /> Scarica il PDF
+          </button>
+          <button className="btn small ghost" onClick={() => setAllDone(false)}>
+            Continua a guardare
+          </button>
+        </div>
+      )}
+      {!hintSeen && items.length > 0 && (
+        <div className="hint-bar">
+          <MousePointer2 size={18} />
+          <span>
+            <b>Per spostare gli appunti:</b> trascina un rettangolo attorno a quelli che vuoi spostare (diventano
+            viola), poi trascinali col dito o col mouse. Usa la <Hand size={14} /> per scorrere la pagina.
+          </span>
+          <button className="btn small" onClick={() => setHintSeen(true)}>
+            Ho capito
+          </button>
+        </div>
+      )}
 
       <div className="ed-toolbar">
         <div className="seg">
