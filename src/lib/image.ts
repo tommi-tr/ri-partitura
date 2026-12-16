@@ -112,7 +112,62 @@ function cellComponents(mask: Uint8Array, cw: number, ch: number, cell: number, 
   return boxes;
 }
 
-/** Zone in cui due pagine differiscono. */
+const TILE_W = 24,
+  TILE_H = 36,
+  MAX_SHIFT_X = 110,
+  MAX_SHIFT_Y = 3;
+
+function tileInk(img: GrayImage, x: number, y: number, w: number, h: number): number {
+  let s = 0,
+    n = 0;
+  for (let yy = y; yy < Math.min(img.h, y + h); yy += 2)
+    for (let xx = x; xx < Math.min(img.w, x + w); xx += 2) {
+      s += 255 - img.data[yy * img.w + xx];
+      n++;
+    }
+  return n ? s / n : 0;
+}
+
+/**
+ * Cerca il contenuto di una "tessera" di `src` in `dst`, spostato in orizzontale (e un pelo in verticale).
+ * Restituisce lo spostamento orizzontale trovato o null. `hint` è lo spostamento della tessera vicina.
+ */
+function findShift(src: GrayImage, dst: GrayImage, x: number, y: number, w: number, h: number, hint: number) {
+  const box: PxBox = [x, y, Math.min(w, src.w - x), Math.min(h, src.h - y)];
+  const ok = 0.8;
+  const tryShift = (dx: number) => {
+    let best = -1;
+    for (let dy = -MAX_SHIFT_Y; dy <= MAX_SHIFT_Y; dy++) best = Math.max(best, ncc(src, dst, box, x + dx, y + dy, 2));
+    return best;
+  };
+  for (const dx of hint === 0 ? [0] : [hint, 0]) if (tryShift(dx) >= ok) return dx;
+  // ricerca ampia: prima a passo 2, poi rifinita
+  let bestDx = 0,
+    bestS = -1;
+  for (let dx = -MAX_SHIFT_X; dx <= MAX_SHIFT_X; dx += 2) {
+    const s = tryShift(dx);
+    if (s > bestS) {
+      bestS = s;
+      bestDx = dx;
+    }
+  }
+  if (bestS < 0.5) return null;
+  for (const dx of [bestDx - 1, bestDx + 1]) {
+    const s = tryShift(dx);
+    if (s > bestS) {
+      bestS = s;
+      bestDx = dx;
+    }
+  }
+  return bestS >= ok ? bestDx : null;
+}
+
+/**
+ * Zone in cui due pagine differiscono. Se le battute si sono solo spostate di lato (ne è stata aggiunta o tolta
+ * qualcuna prima) il contenuto è lo stesso ma in un altro punto: per questo le zone che differiscono a pixel
+ * vengono ricontrollate a "tessere", cercando ogni tessera spostata a destra o a sinistra nell'altra pagina.
+ * Restano evidenziate solo le tessere che non si ritrovano da nessuna parte (musica davvero nuova o tolta).
+ */
 export function changeBoxes(a: GrayImage, b: GrayImage): { boxes: PxBox[]; fraction: number } {
   const w = Math.min(a.w, b.w),
     h = Math.min(a.h, b.h);
@@ -135,10 +190,66 @@ export function changeBoxes(a: GrayImage, b: GrayImage): { boxes: PxBox[]; fract
       mask[i] = 1;
       changedCells++;
     }
-  return {
-    boxes: cellComponents(mask, cw, ch, cell, 2),
-    fraction: Math.max(changedCells / (cw * ch), total / (w * h)),
-  };
+  let fraction = Math.max(changedCells / (cw * ch), total / (w * h));
+
+  // Ricontrollo a tessere (salvo pagine riscritte quasi del tutto: lì sarebbe tempo perso)
+  const tcw = TILE_W / cell,
+    tch = TILE_H / cell;
+  const tiles: [number, number][] = [];
+  for (let ty = 0; ty < ch; ty += tch)
+    for (let tx = 0; tx < cw; tx += tcw) {
+      let any = false;
+      for (let y = ty; y < Math.min(ch, ty + tch) && !any; y++)
+        for (let x = tx; x < Math.min(cw, tx + tcw); x++) if (mask[y * cw + x]) any = true;
+      if (any) tiles.push([tx, ty]);
+    }
+  if (tiles.length > 0 && tiles.length <= 600 && fraction < 0.35) {
+    const A = removeStaffLines({ data: a.data, w: a.w, h }),
+      B = removeStaffLines({ data: b.data, w: b.w, h });
+    const INK = 6; // inchiostro medio minimo perché una tessera conti
+    let remaining = 0,
+      remainingPx = 0;
+    let hintRow = -1,
+      hint = 0;
+    for (const [tx, ty] of tiles) {
+      if (ty !== hintRow) {
+        hintRow = ty;
+        hint = 0;
+      }
+      const x = tx * cell,
+        y = ty * cell;
+      const inkNew = tileInk(B, x, y, TILE_W, TILE_H),
+        inkOld = tileInk(A, x, y, TILE_W, TILE_H);
+      let same = true;
+      let shift = hint;
+      if (inkNew >= INK) {
+        // la musica nuova c'è anche nella vecchia, spostata?
+        const d = findShift(B, A, x, y, TILE_W, TILE_H, hint);
+        if (d === null) same = false;
+        else shift = -d;
+      }
+      if (same && inkOld >= INK) {
+        // e quella vecchia c'è ancora nella nuova?
+        const d = findShift(A, B, x, y, TILE_W, TILE_H, shift);
+        if (d === null) same = false;
+        else hint = d;
+      }
+      if (same) {
+        for (let yy = ty; yy < Math.min(ch, ty + tch); yy++)
+          for (let xx = tx; xx < Math.min(cw, tx + tcw); xx++) mask[yy * cw + xx] = 0;
+      } else {
+        for (let yy = ty; yy < Math.min(ch, ty + tch); yy++)
+          for (let xx = tx; xx < Math.min(cw, tx + tcw); xx++) {
+            if (mask[yy * cw + xx]) {
+              remaining++;
+              remainingPx += counts[yy * cw + xx];
+            }
+          }
+      }
+    }
+    fraction = Math.max(remaining / (cw * ch), remainingPx / (w * h));
+  }
+  return { boxes: cellComponents(mask, cw, ch, cell, 2), fraction };
 }
 
 function downsample2(img: GrayImage): GrayImage {

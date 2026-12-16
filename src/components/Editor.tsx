@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from "react";
 import {
   AlertTriangle,
   Ban,
@@ -24,6 +24,8 @@ import {
   Download,
   Maximize,
   MoveHorizontal,
+  PanelRightClose,
+  PanelRightOpen,
 } from "lucide-react";
 import type { Offset, PagePlan, Rect } from "../types";
 import { autoAlign, planForPair, refDoc, type Project } from "../lib/analyze";
@@ -90,6 +92,7 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
   const [showChanges, setShowChanges] = usePref("showChanges", true);
   const [overlayOpacity, setOverlayOpacity] = usePref("overlayOpacity", 0.55);
   const [zoom, setZoom] = usePref<Zoom>("zoom", { fit: "width", factor: 1 });
+  const [sideOpen, setSideOpen] = usePref("sideOpen", true);
   const [stageW, setStageW] = useState(800);
   const [stageH, setStageH] = useState(800);
   const [bgUrl, setBgUrl] = useState<string>();
@@ -145,6 +148,43 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
   const cssW = zoom.fit === "page" ? pageFit : zoom.fit === "width" ? widthFit : widthFit * zoom.factor;
   const zoomBy = (k: number) =>
     setZoom({ fit: null, factor: Math.min(4, Math.max(0.25, (cssW / widthFit) * k)) });
+  // zoom con Ctrl + rotella (o pizzico sul trackpad), centrato sul puntatore; la rotella da sola scorre la pagina
+  const zoomState = useRef({ cssW: 0, widthFit: 0 });
+  zoomState.current = { cssW, widthFit };
+  const pendingScroll = useRef<{ left: number; top: number } | null>(null);
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault(); // niente zoom dell'intera pagina del browser
+      const { cssW: cur, widthFit: wf } = zoomState.current;
+      const k = Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0025));
+      const next = Math.min(4 * wf, Math.max(0.25 * wf, cur * k));
+      if (Math.abs(next - cur) < 0.5) return;
+      const r = el.getBoundingClientRect();
+      const mx = e.clientX - r.left,
+        my = e.clientY - r.top;
+      const ratio = next / cur;
+      pendingScroll.current = {
+        left: (el.scrollLeft + mx) * ratio - mx,
+        top: (el.scrollTop + my) * ratio - my,
+      };
+      setZoom({ fit: null, factor: next / wf });
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useLayoutEffect(() => {
+    const p = pendingScroll.current;
+    const el = scroller.current;
+    if (p && el) {
+      el.scrollLeft = p.left;
+      el.scrollTop = p.top;
+      pendingScroll.current = null;
+    }
+  }, [cssW]);
   const zoomPct = Math.round((cssW / (nm.width * (96 / 72))) * 100);
   const scale = cssW / nm.width; // px CSS per unità PDF
   const cssH = nm.height * scale;
@@ -479,39 +519,44 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
   return (
     <div className="editor">
       <header className="ed-head">
-        <button
-          className="btn back-btn"
-          onClick={onClose}
-          title="Torna all'elenco di tutte le pagine (le modifiche si salvano da sole)"
-        >
-          <LayoutGrid size={17} /> <span className="hide-sm">Pagine</span>
-        </button>
-        <span className={`badge b-${plan.status}`}>{statusLabel(plan)}</span>
-        {plan.oldIndex !== null && plan.oldIndex !== index && (
-          <span className="muted ed-was">corrisponde alla vecchia p. {plan.oldIndex + 1}</span>
-        )}
-        <div className="spacer" />
-        {plan.status !== "identical" && (
+        <div className="ed-head-l">
           <button
-            className={`review-toggle ${plan.reviewed ? "on" : ""}`}
-            onClick={toggleReviewed}
-            title={plan.reviewed ? "Segna di nuovo come da controllare" : "Segna questa pagina come controllata"}
+            className="btn back-btn"
+            onClick={onClose}
+            title="Torna all'elenco di tutte le pagine (le modifiche si salvano da sole)"
           >
-            <span className="rt-box">{plan.reviewed && <Check size={13} strokeWidth={3} />}</span>
-            <span>Controllata</span>
+            <LayoutGrid size={17} /> <span className="hide-sm">Pagine</span>
           </button>
-        )}
-        <nav className="pager" aria-label="Pagine">
-          <button disabled={prev === null} onClick={() => prev !== null && onNavigate(prev)} title="Pagina precedente">
-            <ChevronLeft size={19} />
-          </button>
-          <span className="pager-label">
-            Pagina <b>{index + 1}</b> <span className="muted">di {plans.length}</span>
-          </span>
-          <button disabled={next === null} onClick={() => next !== null && onNavigate(next)} title="Pagina successiva">
-            <ChevronRight size={19} />
-          </button>
-        </nav>
+        </div>
+        <div className="ed-head-c">
+          <span className={`status-hero b-${plan.status}`}>{statusLabel(plan)}</span>
+          {plan.oldIndex !== null && plan.oldIndex !== index && (
+            <span className="muted ed-was">corrisponde alla vecchia p. {plan.oldIndex + 1}</span>
+          )}
+        </div>
+        <div className="ed-head-r">
+          {plan.status !== "identical" && (
+            <button
+              className={`review-toggle ${plan.reviewed ? "on" : ""}`}
+              onClick={toggleReviewed}
+              title={plan.reviewed ? "Segna di nuovo come da controllare" : "Segna questa pagina come controllata"}
+            >
+              <span className="rt-box">{plan.reviewed && <Check size={13} strokeWidth={3} />}</span>
+              <span>Controllata</span>
+            </button>
+          )}
+          <nav className="pager" aria-label="Pagine">
+            <button disabled={prev === null} onClick={() => prev !== null && onNavigate(prev)} title="Pagina precedente">
+              <ChevronLeft size={19} />
+            </button>
+            <span className="pager-label">
+              Pagina <b>{index + 1}</b> <span className="muted">di {plans.length}</span>
+            </span>
+            <button disabled={next === null} onClick={() => next !== null && onNavigate(next)} title="Pagina successiva">
+              <ChevronRight size={19} />
+            </button>
+          </nav>
+        </div>
       </header>
       {allDone && (
         <div className="done-bar">
@@ -629,6 +674,15 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
         <button className="tbtn" onClick={redo} disabled={history.pos >= history.stack.length - 1} title="Ripeti">
           <Redo2 size={16} />
         </button>
+        <div className="spacer" />
+        <button
+          className="tbtn"
+          onClick={() => setSideOpen(!sideOpen)}
+          title={sideOpen ? "Nascondi il pannello laterale" : "Mostra il pannello laterale"}
+        >
+          {sideOpen ? <PanelRightClose size={17} /> : <PanelRightOpen size={17} />}
+          <span>Pannello</span>
+        </button>
       </div>
 
       <div className="ed-body">
@@ -712,6 +766,7 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
           </div>
         </div>
 
+        {sideOpen && (
         <aside className="ed-side">
           <div className="ed-panel">
             <label className="source-field">
@@ -833,6 +888,7 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
             </ul>
           </div>
         </aside>
+        )}
       </div>
     </div>
   );
