@@ -50,6 +50,10 @@ export function HelpDialog({ onClose }: { onClose: () => void }) {
           </p>
           <h4>Privacy</h4>
           <p>I file restano sul tuo dispositivo: l'elaborazione avviene tutta nel browser.</p>
+          <p>
+            Il lavoro si salva da solo: puoi chiudere la pagina e riprenderlo il giorno dopo dallo stesso browser,
+            con il pulsante "Riprendi" nella schermata iniziale. Si conserva un solo lavoro alla volta.
+          </p>
         </div>
       </div>
     </div>

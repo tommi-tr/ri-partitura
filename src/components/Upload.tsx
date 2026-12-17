@@ -197,8 +197,15 @@ export function Upload({ oldFile, newFile, cleanFile, onChange, onStart, onDemo,
 
       <div className="privacy">
         <Lock size={14} /> I file non lasciano mai il tuo dispositivo: tutto avviene nel browser, niente viene
-        caricato su un server. Il lavoro si salva da solo in questo browser, così puoi riprenderlo in un altro
-        momento.
+        caricato su un server.
+      </div>
+
+      <div className="privacy save-note">
+        <History size={14} /> <span>
+          <b>Il lavoro si salva da solo.</b> Puoi chiudere la pagina e tornare il giorno dopo, o anche più tardi,
+          dallo <b>stesso browser</b> sullo stesso dispositivo: troverai qui il pulsante "Riprendi". Si conserva{" "}
+          <b>un solo lavoro alla volta</b>: iniziandone un altro, quello precedente viene sostituito.
+        </span>
       </div>
 
       <section className="how">

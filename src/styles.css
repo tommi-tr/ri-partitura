@@ -1608,3 +1608,12 @@ main {
   font-size: 0.9rem;
   overflow-wrap: anywhere;
 }
+.save-note {
+  max-width: 640px;
+  margin: 10px auto 0;
+  align-items: flex-start;
+}
+.save-note svg {
+  flex: none;
+  margin-top: 3px;
+}
