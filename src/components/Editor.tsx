@@ -535,16 +535,6 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
           )}
         </div>
         <div className="ed-head-r">
-          {plan.status !== "identical" && (
-            <button
-              className={`review-toggle ${plan.reviewed ? "on" : ""}`}
-              onClick={toggleReviewed}
-              title={plan.reviewed ? "Segna di nuovo come da controllare" : "Segna questa pagina come controllata"}
-            >
-              <span className="rt-box">{plan.reviewed && <Check size={13} strokeWidth={3} />}</span>
-              <span>Controllata</span>
-            </button>
-          )}
           <nav className="pager" aria-label="Pagine">
             <button disabled={prev === null} onClick={() => prev !== null && onNavigate(prev)} title="Pagina precedente">
               <ChevronLeft size={19} />
@@ -556,6 +546,16 @@ export function Editor({ project, plans, index, onChangePlan, onNavigate, onClos
               <ChevronRight size={19} />
             </button>
           </nav>
+          {plan.status !== "identical" && (
+            <button
+              className={`review-toggle ${plan.reviewed ? "on" : ""}`}
+              onClick={toggleReviewed}
+              title={plan.reviewed ? "Segna di nuovo come da controllare" : "Segna questa pagina come controllata"}
+            >
+              <span className="rt-box">{plan.reviewed && <Check size={13} strokeWidth={3} />}</span>
+              <span>Controllata</span>
+            </button>
+          )}
         </div>
       </header>
       {allDone && (

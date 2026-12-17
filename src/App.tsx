@@ -5,6 +5,7 @@ import { analyze, type Project } from "./lib/analyze";
 import { clearSprites } from "./lib/sprites";
 import { clearThumbs } from "./lib/thumbs";
 import { makeDemo } from "./lib/demo";
+import { clearSession, loadSession, saveSession, type SavedSession } from "./lib/session";
 import { Upload } from "./components/Upload";
 import { Review } from "./components/Review";
 import { Editor } from "./components/Editor";
@@ -24,17 +25,25 @@ export default function App() {
   const [preview, setPreview] = useState<{ bytes: Uint8Array; name: string } | null>(null);
   const [help, setHelp] = useState(false);
   const [error, setError] = useState<string>();
+  const [saved, setSaved] = useState<SavedSession | null>(null);
 
-  const run = useCallback(async (old: LoadedFile, neu: LoadedFile, clean?: LoadedFile) => {
+  // lavoro salvato in una visita precedente
+  useEffect(() => {
+    loadSession().then(setSaved);
+  }, []);
+
+  const run = useCallback(async (old: LoadedFile, neu: LoadedFile, clean?: LoadedFile, restore?: PagePlan[]) => {
     setError(undefined);
     setStep({ kind: "analyzing", label: "Inizio…", fraction: 0 });
     clearSprites();
     clearThumbs();
     try {
       const p = await analyze(old, neu, clean, (label, fraction) => setStep({ kind: "analyzing", label, fraction }));
+      if (restore && restore.length === p.plans.length) p.plans = restore;
       setProject(p);
       setPlans(p.plans);
       setStep({ kind: "review" });
+      saveSession({ old, neu, clean, plans: p.plans, savedAt: Date.now() });
     } catch (e) {
       console.error(e);
       const msg = e instanceof Error ? e.message : String(e);
@@ -66,18 +75,25 @@ export default function App() {
     run(old, neu);
   };
 
-  // avviso prima di chiudere la pagina se c'è lavoro in corso
+  // salvataggio automatico: a ogni modifica, dopo mezzo secondo di calma
   useEffect(() => {
-    if (step.kind !== "review") return;
-    const h = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-    };
-    window.addEventListener("beforeunload", h);
-    return () => window.removeEventListener("beforeunload", h);
-  }, [step.kind]);
+    if (step.kind !== "review" || !project) return;
+    const t = setTimeout(() => {
+      saveSession({
+        old: project.oldFile,
+        neu: project.newFile,
+        clean: project.cleanFile,
+        plans,
+        savedAt: Date.now(),
+      });
+    }, 500);
+    return () => clearTimeout(t);
+  }, [plans, project, step.kind]);
 
   const restart = () => {
-    if (step.kind === "review" && !confirm("Ricominciare? Le modifiche fatte su questo confronto andranno perse.")) return;
+    if (step.kind === "review" && !confirm("Ricominciare? Il lavoro salvato su questo confronto verrà cancellato.")) return;
+    clearSession();
+    setSaved(null);
     setProject(null);
     setPlans([]);
     setEditing(null);
@@ -126,6 +142,16 @@ export default function App() {
             onChange={(w, f) => setFiles((x) => ({ ...x, [w]: f }))}
             onStart={() => files.old && files.new && run(files.old, files.new, files.clean)}
             onDemo={demo}
+            resume={saved ? { oldName: saved.old.name, newName: saved.neu.name, savedAt: saved.savedAt } : undefined}
+            onResume={() => {
+              if (!saved) return;
+              setFiles({ old: saved.old, new: saved.neu, clean: saved.clean });
+              run(saved.old, saved.neu, saved.clean, saved.plans);
+            }}
+            onDiscardSaved={() => {
+              clearSession();
+              setSaved(null);
+            }}
           />
         )}
         {step.kind === "analyzing" && (

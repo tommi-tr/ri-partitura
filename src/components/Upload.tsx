@@ -1,5 +1,5 @@
 import { useRef, useState, type DragEvent } from "react";
-import { ChevronDown, FileMusic, FilePlus2, FileX2, Lock, Sparkles, Upload as UploadIcon, Wand2 } from "lucide-react";
+import { ChevronDown, History, FileMusic, FilePlus2, FileX2, Lock, Sparkles, Upload as UploadIcon, Wand2 } from "lucide-react";
 import type { LoadedFile } from "../types";
 
 interface Props {
@@ -9,6 +9,9 @@ interface Props {
   onChange: (which: "old" | "new" | "clean", f: LoadedFile | undefined) => void;
   onStart: () => void;
   onDemo: () => void;
+  resume?: { oldName: string; newName: string; savedAt: number };
+  onResume: () => void;
+  onDiscardSaved: () => void;
   error?: string;
 }
 
@@ -99,10 +102,28 @@ function DropZone(props: {
   );
 }
 
-export function Upload({ oldFile, newFile, cleanFile, onChange, onStart, onDemo, error }: Props) {
+export function Upload({ oldFile, newFile, cleanFile, onChange, onStart, onDemo, resume, onResume, onDiscardSaved, error }: Props) {
   const [advanced, setAdvanced] = useState(!!cleanFile);
   return (
     <div className="upload">
+      {resume && (
+        <div className="resume-card">
+          <History size={22} />
+          <div className="resume-text">
+            <b>Hai un lavoro da riprendere</b>
+            <span className="muted">
+              {resume.oldName} → {resume.newName} · salvato il{" "}
+              {new Date(resume.savedAt).toLocaleString("it-IT", { dateStyle: "long", timeStyle: "short" })}
+            </span>
+          </div>
+          <button className="btn primary" onClick={onResume}>
+            Riprendi
+          </button>
+          <button className="btn ghost" onClick={onDiscardSaved} title="Cancella il lavoro salvato in questo browser">
+            Scarta
+          </button>
+        </div>
+      )}
       <section className="hero">
         <h1>
           I tuoi appunti, <span className="grad">sulla nuova partitura.</span>
@@ -176,7 +197,8 @@ export function Upload({ oldFile, newFile, cleanFile, onChange, onStart, onDemo,
 
       <div className="privacy">
         <Lock size={14} /> I file non lasciano mai il tuo dispositivo: tutto avviene nel browser, niente viene
-        caricato su un server.
+        caricato su un server. Il lavoro si salva da solo in questo browser, così puoi riprenderlo in un altro
+        momento.
       </div>
 
       <section className="how">
